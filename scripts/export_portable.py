@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Whitelist-based sanitized exporter from local SSOT agent-config + agent-bridge to a portable repo.
 
-Always scans every exported text file for generic secret patterns plus any machine-private rules
-loaded from local/export_rules.json (kept gitignored and never exported).
+Automatically strips <!-- local-only:start --> ... <!-- local-only:end --> blocks from single-file
+local/AGENTS.md when generating portable shared/AGENTS.md and .codex/AGENTS.md, and scans every
+exported text file for secrets and private machine rules without echoing matched secret text.
 """
 from __future__ import annotations
 
@@ -17,6 +18,11 @@ import shutil
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
+LOCAL_ONLY_BLOCK_RE = re.compile(
+    r"<!--\s*local-only:start\s*-->.*?<!--\s*local-only:end\s*-->\s*",
+    re.S | re.I,
+)
+
 GENERIC_SECRET_PATTERNS = [
     (r"sk-[A-Za-z0-9]{20,}", "API key-like token"),
     (r"ghp_[A-Za-z0-9]{20,}", "GitHub PAT"),
@@ -29,6 +35,12 @@ BINARY_SUFFIXES = {
     ".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf", ".ico",
     ".woff", ".woff2", ".ttf", ".zip", ".tgz", ".gz", ".pyc",
 }
+
+
+def strip_local_only_blocks(text: str) -> str:
+    cleaned = LOCAL_ONLY_BLOCK_RE.sub("", text)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip() + "\n"
+    return cleaned
 
 
 def load_local_rules(config_root: Path) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
@@ -87,8 +99,7 @@ def scan_directory_for_leaks(target_dir: Path, config_root: Path | None = None) 
             continue
         for lineno, line in enumerate(content.splitlines(), 1):
             for rx, reason in compiled:
-                m = rx.search(line)
-                if m:
+                if rx.search(line):
                     findings.append(
                         {
                             "file": str(fp.relative_to(target_dir)),
@@ -127,6 +138,12 @@ def export_portable(
     _copy_tree_clean(config_root / "shared", dest_dir / "shared")
     _copy_tree_clean(config_root / "adapters", dest_dir / "adapters")
 
+    # Derive portable AGENTS.md by stripping <!-- local-only:start/end --> from single-file local/AGENTS.md
+    local_agents = config_root / "local" / "AGENTS.md"
+    if local_agents.is_file():
+        portable_agents = strip_local_only_blocks(local_agents.read_text(encoding="utf-8"))
+        (dest_dir / "shared" / "AGENTS.md").write_text(portable_agents, encoding="utf-8")
+
     ab_dst = dest_dir / "agent-bridge"
     ab_dst.mkdir(parents=True, exist_ok=True)
     shutil.copy2(bridge_root / "agent-bridge", ab_dst / "agent-bridge")
@@ -140,7 +157,7 @@ def export_portable(
     shutil.copy2(config_root / "scripts" / "export_portable.py", dest_dir / "scripts" / "export_portable.py")
 
     (dest_dir / ".codex").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(config_root / "shared" / "AGENTS.md", dest_dir / ".codex" / "AGENTS.md")
+    shutil.copy2(dest_dir / "shared" / "AGENTS.md", dest_dir / ".codex" / "AGENTS.md")
     shutil.copy2(config_root / "adapters" / "codex" / "config.template.toml", dest_dir / ".codex" / "config.template.toml")
     if saved_system is not None:
         _copy_tree_clean(saved_system, dest_dir / ".codex" / "skills" / ".system")
