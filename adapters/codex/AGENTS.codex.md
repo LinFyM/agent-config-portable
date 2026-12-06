@@ -1,0 +1,5 @@
+# Codex Runtime Adapter Notes
+
+- **Same-platform Codex messaging**: For Codex-to-Codex chat delivery, queue recovery, and existing `experiment-wakeup` `notify_thread.py` integrations, use `codex-session-messaging` and native `wait_threads` / `read_thread` where available. Use `cross-agent-messaging` (`agent-bridge`) for Antigravity ↔ Codex messaging and shared workspace board coordination.
+- **Managed worktrees & scratch**: Archive Codex-managed worktrees through the app when retiring them, and verify persisted binding + actual shell directory before removing a chat's working directory. Use workspace `.codex/tmp/` as the default local scratch directory when no project-specific temp root is established.
+- **Accessing Antigravity-only plugins**: When a task requires Google Workspace (`gdocs`/`gsheets`/`gslides`/`gdrive`/`gmail`) or Antigravity interactive viewers (`citation-check-viewer`, `curated-dataset-viewer`), delegate to an Antigravity session via `agent-bridge` when authorized by the user.

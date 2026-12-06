@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "path": "<AGENT_CONFIG_DIR>/shared/skills",
+      "exclude": [
+        "playwright"
+      ]
+    }
+  ]
+}

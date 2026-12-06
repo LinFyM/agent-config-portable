@@ -1,0 +1,13 @@
+{
+  "display_name": "Cross-Agent Bridge",
+  "description": "Local same-user Unix socket bridge exposing official agentapi and ConversationService to local Codex and other agent sessions.",
+  "command": "python3",
+  "args": [
+    "-m",
+    "bridge.sidecar_server"
+  ],
+  "env": {
+    "PYTHONPATH": "<AGENT_BRIDGE_DIR>"
+  },
+  "restart_policy": "always"
+}

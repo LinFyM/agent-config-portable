@@ -1,0 +1,4 @@
+interface:
+  display_name: "Contribution-First Writing"
+  short_description: "围绕贡献与核心证据组织中英文论文，精简防御性表达，保留科学边界"
+  default_prompt: "请使用 $contribution-first-writing 修订下面的论文文字，突出核心贡献与证据，先给可复制文本，再简要说明必要的修改。"

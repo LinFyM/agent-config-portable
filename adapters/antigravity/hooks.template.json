@@ -1,0 +1,11 @@
+{
+  "agent-bridge-awareness": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "<AGENT_BRIDGE_DIR>/hooks/session_start_awareness.py",
+        "timeout": 3
+      }
+    ]
+  }
+}

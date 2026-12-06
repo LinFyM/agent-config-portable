@@ -1,0 +1,4 @@
+interface:
+  display_name: "Workspace Cleanup"
+  short_description: "Retire superseded methods, outputs, code and Git refs"
+  default_prompt: "Use $workspace-cleanup to close the retired method, select any needed results, and remove obsolete files across deployments."

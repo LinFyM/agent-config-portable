@@ -1,0 +1,26 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B <AGENT_BRIDGE_DIR>/hooks/codex_awareness_hook.py",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B <AGENT_BRIDGE_DIR>/hooks/codex_awareness_hook.py",
+            "timeout": 3
+          }
+        ]
+      }
+    ]
+  }
+}

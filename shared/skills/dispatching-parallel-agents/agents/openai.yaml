@@ -1,0 +1,7 @@
+interface:
+  display_name: "Research Coordination and Parallel Agents"
+  short_description: "Coordinate a research lead, executor, or parallel agents"
+  default_prompt: "Use $dispatching-parallel-agents to coordinate the project's research lead and fixed executor, or to delegate independent one-off work."
+
+policy:
+  allow_implicit_invocation: true

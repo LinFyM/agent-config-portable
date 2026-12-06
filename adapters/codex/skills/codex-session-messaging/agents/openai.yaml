@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codex Session Messaging"
+  short_description: "Steer active Codex sessions and wake idle threads"
+  default_prompt: "Use $codex-session-messaging to send my authorized message to the specified existing session: resume without settings overrides, steer an active turn or directly start an idle thread, and distinguish acceptance from actual processing."

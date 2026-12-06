@@ -1,0 +1,4 @@
+interface:
+  display_name: "Experiment Wakeup"
+  short_description: "Resume an owning chat on experiment exit or interruption"
+  default_prompt: "Use $experiment-wakeup to arrange one durable completion or failure event for this experiment and continue in the responsible session."
