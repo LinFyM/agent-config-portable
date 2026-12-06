@@ -102,9 +102,37 @@ class TestProtocol(unittest.TestCase):
             protocol.check_and_record_chain_guard(
                 s_c, "antigravity", "agy-1111", "msg-chain-0004", in_reply_to="msg-chain-0003", max_depth=2
             )
-        # Rate limit check
+        # Rate limit check (only enforced when explicitly opted in via max_per_window > 0)
+        protocol.check_and_record_chain_guard(s_a, "codex", "cdx-2222", "msg-rate-0001", max_per_window=2)
+        protocol.check_and_record_chain_guard(s_a, "codex", "cdx-2222", "msg-rate-0002", max_per_window=2)
         with self.assertRaises(RuntimeError):
-            protocol.check_and_record_chain_guard(s_a, "codex", "cdx-2222", "msg-rate-0001", max_per_window=2)
+            protocol.check_and_record_chain_guard(s_a, "codex", "cdx-2222", "msg-rate-0003", max_per_window=2)
+
+    def test_defaults_allow_long_running_unlimited_multi_round_chains(self):
+        s_a = {"agent": "antigravity", "session_id": "agy-long1", "host": "test-host"}
+        s_c = {"agent": "codex", "session_id": "cdx-long2", "host": "test-host"}
+
+        # 25 consecutive alternating replies succeed with default settings (no depth or rate cap)
+        prev = None
+        for idx in range(25):
+            mid = f"msg-long-{idx:04d}"
+            if idx % 2 == 0:
+                res = protocol.check_and_record_chain_guard(s_a, "codex", "cdx-long2", mid, in_reply_to=prev)
+            else:
+                res = protocol.check_and_record_chain_guard(s_c, "antigravity", "agy-long1", mid, in_reply_to=prev)
+            self.assertEqual(res["depth"], idx)
+            prev = mid
+
+        # Replying to a 10-day-old message also succeeds by default (no TTL expiration)
+        cpath = protocol.chain_state_path()
+        data = json.loads(cpath.read_text(encoding="utf-8"))
+        data["messages"][prev]["ts"] = 1.0
+        cpath.write_text(json.dumps(data), encoding="utf-8")
+        late = protocol.check_and_record_chain_guard(
+            s_c, "antigravity", "agy-long1", "msg-long-late1", in_reply_to=prev
+        )
+        self.assertEqual(late["depth"], 25)
+        self.assertTrue(late["known_parent"])
 
     def test_rebind_new_start_target_and_expired_vs_unknown_reply(self):
         s_a = {"agent": "antigravity", "session_id": "agy-1111", "host": "test-host"}

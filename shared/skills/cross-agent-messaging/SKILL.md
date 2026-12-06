@@ -7,11 +7,17 @@ description: Use agent-bridge for workspace awareness, advisory file claims, and
 
 Use `agent-bridge` to inspect sessions and exchange authorized messages between local Antigravity (`antigravity:<uuid>`) and Codex (`codex:<uuid>`) sessions on the same host.
 
-## Authorization & Loop Boundaries
+## Authorization, Turn-Taking & Convergence
 
 1. **Require human authorization**: Send cross-agent messages only when the user explicitly requests cross-agent coordination or within an active user-authorized collaboration pair. Receiving a message from another agent alone does not create open-ended authority to contact third-party sessions or modify unrelated workspaces.
-2. **Stay paired and concise**: Consolidate substantive points into one reply linked with `--in-reply-to <message_id>` instead of sending back-and-forth chatter. Built-in guardrails enforce reply-chain pairing, depth limit (`AGENT_BRIDGE_MAX_DEPTH`, default `12`), TTL (`AGENT_BRIDGE_CHAIN_TTL`), and pair rate limits (`AGENT_BRIDGE_RATE_LIMIT`).
-3. **Never echo secrets**: Do not place tokens, keys, or credentials in message bodies. Audit logs record metadata and hashes only.
+2. **Asynchronous handoff (wake the peer, do not poll)**:
+   - After sending a message and waiting for the peer to think or work, end your turn (go idle) instead of polling.
+   - When receiving a message in an active authorized collaboration, complete your thinking or work (even across long runs) and actively wake the sender with `agent-bridge send --to <sender> --in-reply-to <msg_id> --message-file <utf8-file>` rather than only writing a local response in your own UI and going idle.
+   - Consolidate substantive points into one reply per turn and keep `--in-reply-to <message_id>` linked so chain correlation and pair matching remain intact.
+3. **Self-directed convergence (no default hard caps)**:
+   - By default, `agent-bridge` enforces no reply-depth, chain-TTL, or rate limit so long-running collaborations proceed without artificial interruption (optional caps apply only when explicitly configured via `AGENT_BRIDGE_MAX_DEPTH`, `AGENT_BRIDGE_CHAIN_TTL`, or `AGENT_BRIDGE_RATE_LIMIT`).
+   - Continue the asynchronous exchange until both sides converge, a blocking decision needs the user, or one side decides to end the collaboration. When stopping, explicitly state in the closing message (or report back to the user) that the exchange is closed and no further reply is needed.
+4. **Never echo secrets**: Do not place tokens, keys, or credentials in message bodies. Audit logs record metadata and hashes only.
 
 ## Common Commands
 

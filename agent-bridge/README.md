@@ -9,7 +9,7 @@ Local bidirectional messaging bridge between **Antigravity** and **Codex** sessi
   - Addresses: `codex:<uuid>` (`codex://threads/<uuid>`) and `antigravity:<uuid>` (`conversation://<uuid>`).
   - Always generates canonical `由agent发送：<agent>:<session>@<host> [msg:<id>][reply_to:<id>]` framing; message body is strictly payload text. Executable `[reply-via]` hints are disabled by default (`--include-reply-hint` opt-in).
   - Locked, atomic, idempotent receipts under `~/.local/state/agent-bridge/receipts/` binding `(operation, target/create_params, sender, body_sha256, in_reply_to)`.
-  - Anti-loop guard (`~/.local/state/agent-bridge/chain_state.json`): enforces `reply_to` pairing, max depth (`AGENT_BRIDGE_MAX_DEPTH=12`), TTL (`AGENT_BRIDGE_CHAIN_TTL=86400`), and pair rate limit (`AGENT_BRIDGE_RATE_LIMIT=20` per `600s`).
+  - Reply-chain tracking (`~/.local/state/agent-bridge/chain_state.json`): enforces `reply_to` pair matching and tracks `chain_root`/`depth`; depth, TTL, and pair rate limits are disabled by default (`0`) for long-running multi-round collaborations and remain optional via `AGENT_BRIDGE_MAX_DEPTH`, `AGENT_BRIDGE_CHAIN_TTL`, and `AGENT_BRIDGE_RATE_LIMIT`.
   - Metadata-only audit log (`~/.local/state/agent-bridge/audit.jsonl`, mode `0600`): never logs full message body or tokens.
 - **Antigravity → Codex (`bridge/codex_adapter.py`)**:
   - Discovers the running local Codex app-server daemon via `codex app-server daemon version` (never starts/replaces the daemon) and speaks official JSON-RPC over Unix WebSocket (`websocket-client`).

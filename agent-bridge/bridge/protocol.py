@@ -313,11 +313,11 @@ def check_and_record_chain_guard(
     max_per_window: int | None = None,
     ttl_seconds: int | None = None,
 ) -> dict:
-    """Enforce reply-chain depth, TTL, and pair rate limits to prevent cross-agent loops."""
-    depth_limit = max_depth if max_depth is not None else int(os.environ.get("AGENT_BRIDGE_MAX_DEPTH", "12"))
+    """Track reply-chain pairing/depth; optional depth, TTL, and pair rate limits are disabled (0) by default."""
+    depth_limit = max_depth if max_depth is not None else int(os.environ.get("AGENT_BRIDGE_MAX_DEPTH", "0"))
     win_sec = window_seconds if window_seconds is not None else int(os.environ.get("AGENT_BRIDGE_WINDOW_SECONDS", "600"))
-    rate_limit = max_per_window if max_per_window is not None else int(os.environ.get("AGENT_BRIDGE_RATE_LIMIT", "20"))
-    chain_ttl = ttl_seconds if ttl_seconds is not None else int(os.environ.get("AGENT_BRIDGE_CHAIN_TTL", "86400"))
+    rate_limit = max_per_window if max_per_window is not None else int(os.environ.get("AGENT_BRIDGE_RATE_LIMIT", "0"))
+    chain_ttl = ttl_seconds if ttl_seconds is not None else int(os.environ.get("AGENT_BRIDGE_CHAIN_TTL", "0"))
 
     cpath = chain_state_path()
     now = time.time()
@@ -335,13 +335,14 @@ def check_and_record_chain_guard(
         expired: dict = data.setdefault("expired", {})
         pairs: dict = data.setdefault("pairs", {})
 
-        # Move newly expired entries into tombstone map (retained 7d from expiration) so known-expired != never-seen
-        expired_retention = max(chain_ttl * 2, 7 * 86400)
-        for mid in [k for k, v in messages.items() if now - float(v.get("ts", 0)) > chain_ttl]:
-            expired[mid] = now
-            del messages[mid]
-        for mid in [k for k, ts in expired.items() if now - float(ts) > expired_retention]:
-            del expired[mid]
+        # Only expire messages when an explicit positive TTL is configured
+        if chain_ttl > 0:
+            expired_retention = max(chain_ttl * 2, 7 * 86400)
+            for mid in [k for k, v in messages.items() if now - float(v.get("ts", 0)) > chain_ttl]:
+                expired[mid] = now
+                del messages[mid]
+            for mid in [k for k, ts in expired.items() if now - float(ts) > expired_retention]:
+                del expired[mid]
         for pk in list(pairs.keys()):
             recent = [t for t in pairs[pk] if now - float(t) <= win_sec]
             if recent:
@@ -363,7 +364,7 @@ def check_and_record_chain_guard(
         chain_root = message_id
         known_parent = True
         if in_reply_to:
-            if in_reply_to in expired:
+            if chain_ttl > 0 and in_reply_to in expired:
                 raise RuntimeError(f"reply_to {in_reply_to} is a known expired message (TTL={chain_ttl}s)")
             parent = messages.get(in_reply_to)
             if parent:
@@ -388,19 +389,19 @@ def check_and_record_chain_guard(
                 depth = 1
                 chain_root = in_reply_to
 
-        if depth > depth_limit:
+        if depth_limit > 0 and depth > depth_limit:
             raise RuntimeError(
                 f"Cross-agent reply chain depth {depth} exceeds limit {depth_limit}; stopping to prevent loop"
             )
 
-        recent_pair = pairs.get(pair_key, [])
-        if len(recent_pair) >= rate_limit:
-            raise RuntimeError(
-                f"Cross-agent rate limit exceeded for {pair_key} ({len(recent_pair)}/{rate_limit} in {win_sec}s)"
-            )
-
-        recent_pair.append(now)
-        pairs[pair_key] = recent_pair
+        if rate_limit > 0:
+            recent_pair = pairs.get(pair_key, [])
+            if len(recent_pair) >= rate_limit:
+                raise RuntimeError(
+                    f"Cross-agent rate limit exceeded for {pair_key} ({len(recent_pair)}/{rate_limit} in {win_sec}s)"
+                )
+            recent_pair.append(now)
+            pairs[pair_key] = recent_pair
         messages[message_id] = {
             "ts": now,
             "depth": depth,
