@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -12,11 +13,15 @@ import urllib.error
 import urllib.request
 
 from .protocol import (
+    AGENT_PREFIX,
     DELIVERY_AMBIGUOUS_STATUSES,
     DELIVERY_DONE_STATUSES,
+    LEGACY_AGENT_PREFIXES,
     append_audit,
     atomic_write_json,
+    build_history_pagination,
     check_and_record_chain_guard,
+    contains_message_id_marker,
     default_sidecar_socket,
     load_or_init_receipt,
     rebind_chain_target,
@@ -76,6 +81,10 @@ def _transcript_path(conversation_id: str) -> Path:
     return app_data / "brain" / conversation_id / ".system_generated" / "logs" / "transcript.jsonl"
 
 
+def _transcript_full_path(conversation_id: str) -> Path:
+    return _transcript_path(conversation_id).with_name("transcript_full.jsonl")
+
+
 def _iter_transcript_entries(conversation_id: str) -> list[dict]:
     transcript = _transcript_path(conversation_id)
     if not transcript.is_file():
@@ -97,31 +106,201 @@ def _iter_transcript_entries(conversation_id: str) -> list[dict]:
     return entries
 
 
-def _read_transcript_tail(conversation_id: str, limit: int = 3) -> list[dict]:
+def _load_full_lines(full_path: Path, line_numbers: set[int]) -> dict[int, dict]:
+    """Read only the exact 1-based lines needed from transcript_full.jsonl."""
+    if not line_numbers or not full_path.is_file():
+        return {}
+    max_line = max(line_numbers)
+    resolved: dict[int, dict] = {}
+    try:
+        with full_path.open("r", encoding="utf-8", errors="replace") as fh:
+            for idx, line in enumerate(fh, 1):
+                if idx > max_line:
+                    break
+                if idx not in line_numbers:
+                    continue
+                raw = line.strip()
+                if not raw:
+                    continue
+                try:
+                    resolved[idx] = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+    except OSError:
+        return {}
+    return resolved
+
+
+def _extract_raw_content(obj: dict) -> str:
+    text = obj.get("text") if obj.get("text") is not None else obj.get("content")
+    if isinstance(text, list):
+        text = "\n".join(
+            p.get("text", "") for p in text if isinstance(p, dict) and p.get("text")
+        )
+    return text if isinstance(text, str) else ""
+
+
+def _clean_user_input(text: str) -> str:
+    cleaned = re.sub(r"\s*<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>\s*", "\n", text, flags=re.S)
+    req_match = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", cleaned, flags=re.S)
+    if req_match:
+        body = req_match.group(1).strip()
+        tail = cleaned[req_match.end():].strip()
+        return f"{body}\n\n{tail}".strip() if tail else body
+    return cleaned.strip()
+
+
+def _extract_agent_system_message(text: str) -> str | None:
+    matched_prefix = next((p for p in LEGACY_AGENT_PREFIXES if p in text), None)
+    if not matched_prefix:
+        return None
+    inner_match = re.search(r"<SYSTEM_MESSAGE>\s*(.*?)\s*</SYSTEM_MESSAGE>", text, flags=re.S)
+    inner = inner_match.group(1).strip() if inner_match else text.strip()
+    marker = f"content={matched_prefix}"
+    pos = inner.find(marker)
+    if pos != -1:
+        return inner[pos + len("content="):].strip()
+    pos = inner.find(matched_prefix)
+    return inner[pos:].strip() if pos != -1 else inner
+
+
+def _read_transcript_turns(
+    conversation_id: str,
+    *,
+    turns_limit: int = 4,
+    offset: int = 0,
+    all_turns: bool = False,
+    full: bool = False,
+    include_tools: bool = False,
+) -> tuple[list[dict], dict]:
+    """Parse Antigravity transcript into clean, untruncated conversational turns with pagination."""
     entries = _iter_transcript_entries(conversation_id)
-    out = []
+    full_path = _transcript_full_path(conversation_id)
+    transcript_str = str(_transcript_path(conversation_id)) if _transcript_path(conversation_id).is_file() else None
+
+    # Resolve truncated content lines from transcript_full.jsonl only for entries we may emit.
+    need_full_lines: set[int] = set()
     for entry in entries:
         obj = entry["obj"]
-        role = obj.get("role") or obj.get("type") or ""
-        text = obj.get("text") or obj.get("content") or ""
-        if isinstance(text, list):
-            text = "\n".join(
-                p.get("text", "") for p in text if isinstance(p, dict) and p.get("text")
+        stype = str(obj.get("type") or "").upper()
+        trunc = obj.get("truncated_fields") or []
+        if "content" not in trunc:
+            continue
+        if stype in {"USER_INPUT", "PLANNER_RESPONSE", "SYSTEM_MESSAGE"} or include_tools:
+            need_full_lines.add(entry["line"])
+    full_overrides = _load_full_lines(full_path, need_full_lines)
+
+    turns: list[dict] = []
+
+    def _start_turn(created_at: str | None) -> dict:
+        t = {"turn_index": len(turns), "created_at": created_at, "messages": []}
+        turns.append(t)
+        return t
+
+    for entry in entries:
+        obj = full_overrides.get(entry["line"], entry["obj"])
+        source = str(obj.get("source") or "").upper()
+        stype = str(obj.get("type") or "").upper()
+        created_at = obj.get("created_at")
+        step_index = obj.get("step_index")
+        raw_text = _extract_raw_content(obj)
+
+        if stype == "USER_INPUT" or source == "USER_EXPLICIT":
+            clean = _clean_user_input(raw_text)
+            if not clean:
+                continue
+            cur = _start_turn(created_at)
+            cur["messages"].append(
+                {"role": "user", "step_index": step_index, "created_at": created_at, "text": clean}
             )
-        if isinstance(text, str) and text.strip():
-            out.append({"line": entry["line"], "role": role, "text": text[:2000]})
-    return out[-limit:]
+            continue
+
+        if stype == "SYSTEM_MESSAGE":
+            agent_msg = _extract_agent_system_message(raw_text)
+            if agent_msg is not None:
+                cur = _start_turn(created_at)
+                cur["messages"].append(
+                    {"role": "agent_message", "step_index": step_index, "created_at": created_at, "text": agent_msg}
+                )
+            elif include_tools and raw_text.strip():
+                cur = turns[-1] if turns else _start_turn(created_at)
+                cur["messages"].append(
+                    {"role": "system", "step_index": step_index, "created_at": created_at, "text": raw_text.strip()}
+                )
+            continue
+
+        if stype == "PLANNER_RESPONSE":
+            cur = turns[-1] if turns else _start_turn(created_at)
+            if raw_text.strip():
+                cur["messages"].append(
+                    {"role": "assistant", "step_index": step_index, "created_at": created_at, "text": raw_text.strip()}
+                )
+            if include_tools and obj.get("tool_calls"):
+                names = [tc.get("name") for tc in obj.get("tool_calls") or [] if isinstance(tc, dict) and tc.get("name")]
+                if names:
+                    cur["messages"].append(
+                        {"role": "tool_call", "step_index": step_index, "created_at": created_at, "tools": names}
+                    )
+            continue
+
+        if include_tools and stype in {"GENERIC", "ERROR_MESSAGE"}:
+            txt = raw_text.strip() or str(obj.get("error") or "").strip()
+            if txt:
+                cur = turns[-1] if turns else _start_turn(created_at)
+                cur["messages"].append(
+                    {
+                        "role": "tool_output" if stype == "GENERIC" else "error",
+                        "step_index": step_index,
+                        "created_at": created_at,
+                        "text": txt,
+                    }
+                )
+
+    total = len(turns)
+    eff_offset = max(0, int(offset))
+    if all_turns or turns_limit <= 0:
+        start, end = 0, total
+    else:
+        end = max(0, total - eff_offset)
+        start = max(0, end - int(turns_limit))
+    selected = turns[start:end]
+    has_older = start > 0
+
+    output_turns = []
+    for t in selected:
+        item = {
+            "turn_index": t["turn_index"],
+            "created_at": t["created_at"],
+            "message_count": len(t["messages"]),
+            "roles": [m["role"] for m in t["messages"]],
+        }
+        if full:
+            item["messages"] = t["messages"]
+        output_turns.append(item)
+
+    idx_range = [selected[0]["turn_index"], selected[-1]["turn_index"]] if selected else None
+    history = build_history_pagination(
+        f"antigravity:{conversation_id}",
+        returned_turns=len(output_turns),
+        offset=eff_offset,
+        turns_limit=turns_limit,
+        all_turns=all_turns,
+        has_older=has_older,
+        total_turns=total,
+        turn_index_range=idx_range,
+        source_path=transcript_str,
+    )
+    return output_turns, history
 
 
 def check_message_evidence(conversation_id: str, message_id: str) -> dict:
     """Check documented Antigravity transcript for observed/processed evidence strictly after message_id."""
-    marker = f"[msg:{message_id}]"
     entries = _iter_transcript_entries(conversation_id)
     observed_line = None
     processed_line = None
     for entry in entries:
         if observed_line is None:
-            if marker in entry["raw"]:
+            if contains_message_id_marker(entry["raw"], message_id):
                 observed_line = entry["line"]
         else:
             obj = entry["obj"]
@@ -183,23 +362,35 @@ def direct_list_conversations(
 
 def direct_inspect_conversation(
     conversation_id: str,
-    turns_limit: int = 3,
+    turns_limit: int = 4,
     full: bool = False,
     message_id: str | None = None,
+    *,
+    offset: int = 0,
+    all_turns: bool = False,
+    include_tools: bool = False,
 ) -> dict:
     conv_id = validate_session_id(conversation_id)
     conv = _ls_post("GetConversation", {"conversationId": conv_id})
+    turns, history = _read_transcript_turns(
+        conv_id,
+        turns_limit=turns_limit,
+        offset=offset,
+        all_turns=all_turns,
+        full=full,
+        include_tools=include_tools,
+    )
     out = {
         "address": f"antigravity:{conv_id}",
         "id": conv.get("id", conv_id),
         "annotations": conv.get("annotations", {}),
         "metadata": conv.get("metadata", {}),
         "state": conv.get("state", {}),
+        "turns": turns,
+        "history": history,
     }
     if message_id:
         out["message_evidence"] = check_message_evidence(conv_id, validate_message_id(message_id))
-    if full:
-        out["transcript_tail"] = _read_transcript_tail(conv_id, limit=turns_limit)
     return out
 
 
@@ -465,8 +656,8 @@ def call_sidecar(action: str, params: dict, socket_path: Path | None = None, tim
             if not buf:
                 break
             total += len(buf)
-            if total > 2 * 1024 * 1024:
-                raise RuntimeError("Response from Antigravity sidecar exceeded 2 MiB limit")
+            if total > 16 * 1024 * 1024:
+                raise RuntimeError("Response from Antigravity sidecar exceeded 16 MiB limit")
             chunks.append(buf)
         raw = b"".join(chunks).decode("utf-8").strip()
         if not raw:
@@ -519,13 +710,25 @@ def list_conversations(
 
 def inspect_conversation(
     conversation_id: str,
-    turns_limit: int = 3,
+    turns_limit: int = 4,
     full: bool = False,
     message_id: str | None = None,
     socket_path: Path | None = None,
+    *,
+    offset: int = 0,
+    all_turns: bool = False,
+    include_tools: bool = False,
 ) -> dict:
     if has_direct_env():
-        return direct_inspect_conversation(conversation_id, turns_limit, full, message_id=message_id)
+        return direct_inspect_conversation(
+            conversation_id,
+            turns_limit,
+            full,
+            message_id=message_id,
+            offset=offset,
+            all_turns=all_turns,
+            include_tools=include_tools,
+        )
     return call_sidecar(
         "inspect",
         {
@@ -533,6 +736,9 @@ def inspect_conversation(
             "turns_limit": turns_limit,
             "full": full,
             "message_id": message_id,
+            "offset": offset,
+            "all_turns": all_turns,
+            "include_tools": include_tools,
         },
         socket_path=socket_path,
     )

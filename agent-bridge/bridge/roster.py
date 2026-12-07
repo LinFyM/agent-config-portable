@@ -9,6 +9,7 @@ import time
 from . import antigravity_adapter as agy
 from . import board
 from . import codex_adapter as codex
+from . import opencode_adapter as opencode
 from .protocol import atomic_write_json, parse_address, receipt_lock, utc_now
 
 
@@ -21,7 +22,7 @@ def _split_address(address: str) -> tuple[str, str] | None:
     agent, sid = address.split(":", 1)
     agent = agent.strip().lower()
     sid = sid.strip()
-    if agent not in ("codex", "antigravity") or not sid or sid == "unknown":
+    if agent not in ("codex", "antigravity", "opencode") or not sid or sid == "unknown":
         return None
     return agent, sid
 
@@ -60,6 +61,7 @@ def reconcile_repo_state(
 
     codex_ids: list[str] = []
     agy_ids: list[str] = []
+    oc_ids: list[str] = []
     for addr in all_addrs:
         parsed = _split_address(addr)
         if not parsed:
@@ -69,6 +71,8 @@ def reconcile_repo_state(
             codex_ids.append(sid)
         elif agent == "antigravity":
             agy_ids.append(sid)
+        elif agent == "opencode":
+            oc_ids.append(sid)
 
     dead_reasons: dict[str, str] = {}
     live_status: dict[str, dict] = {}
@@ -123,6 +127,26 @@ def reconcile_repo_state(
                 }
             else:
                 warnings.append(f"antigravity_reconcile_unavailable({addr}): {info.get('warning', 'unknown')}")
+
+    if oc_ids:
+        try:
+            active_oc = opencode.list_active_sessions()
+            by_id = active_oc.get("by_id") or {}
+            for sid in oc_ids:
+                addr = f"opencode:{sid}"
+                sess = by_id.get(sid)
+                if sess is not None:
+                    live_status[addr] = {
+                        "alive": True,
+                        "status": sess.get("status") or "idle",
+                        "title": (sess.get("title") or "")[:100],
+                        "updated": sess.get("updatedAt"),
+                        "cwd": sess.get("cwd") or "",
+                    }
+                else:
+                    dead_reasons[addr] = "archived_or_deleted"
+        except Exception as err:
+            warnings.append(f"opencode_reconcile_unavailable: {err}")
 
     pruned_roster: list[dict] = []
     pruned_claims: list[dict] = []
@@ -199,20 +223,20 @@ def register_roster(
         raise ValueError("purpose is required for roster register")
 
     if address_override:
-        agent, sid = parse_address(address_override)
+        agent, sid = parse_address(address_override, allow_readonly=True)
     else:
         agent = str(sender.get("agent") or "").strip().lower()
         sid = str(sender.get("session_id") or "").strip()
-        if agent not in ("codex", "antigravity") or not sid or sid == "unknown":
+        if agent not in ("codex", "antigravity", "opencode") or not sid or sid == "unknown":
             raise ValueError(
-                "Cannot register unknown session identity; run inside Codex/Antigravity or pass --address <agent>:<id>"
+                "Cannot register unknown session identity; run inside Codex/Antigravity/OpenCode or pass --address <agent>:<id>"
             )
-        agent, sid = parse_address(f"{agent}:{sid}")
+        agent, sid = parse_address(f"{agent}:{sid}", allow_readonly=True)
 
     addr = f"{agent}:{sid}"
     replace_addrs: list[str] = []
     for raw_rep in replaces or []:
-        r_agent, r_sid = parse_address(raw_rep)
+        r_agent, r_sid = parse_address(raw_rep, allow_readonly=True)
         r_addr = f"{r_agent}:{r_sid}"
         if r_addr != addr and r_addr not in replace_addrs:
             replace_addrs.append(r_addr)
@@ -316,7 +340,7 @@ def unregister_roster(
     reason: str = "ended",
 ) -> dict:
     if address_override:
-        agent, sid = parse_address(address_override)
+        agent, sid = parse_address(address_override, allow_readonly=True)
         addr = f"{agent}:{sid}"
     else:
         addr = board._sender_key(sender)

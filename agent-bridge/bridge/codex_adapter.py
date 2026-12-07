@@ -14,7 +14,9 @@ from .protocol import (
     DELIVERY_AMBIGUOUS_STATUSES,
     append_audit,
     atomic_write_json,
+    build_history_pagination,
     check_and_record_chain_guard,
+    extract_header_message_id,
     load_or_init_receipt,
     rebind_chain_target,
     receipt_lock,
@@ -170,8 +172,7 @@ def _matches_user_item(item: dict, message_id: str, message: str | None) -> bool
     text = _extract_item_text(item)
     if message is not None:
         return text == message
-    header = text.partition("\n")[0]
-    return header.startswith(AGENT_PREFIX) and header.partition(" [msg:")[2].partition("]")[0] == message_id
+    return extract_header_message_id(text) == message_id
 
 
 def _actual_activity(item: dict) -> bool:
@@ -444,12 +445,63 @@ def list_active_threads(
     }
 
 
+def _fetch_turns_window(
+    client: CodexRPCClient,
+    thread_id: str,
+    *,
+    turns_limit: int = 3,
+    offset: int = 0,
+    all_turns: bool = False,
+    full: bool = False,
+) -> tuple[list[dict], bool]:
+    """Fetch turns via thread/turns/list (newest-first RPC), returning (chronological_slice, has_older)."""
+    items_view = "full" if full else "summary"
+    eff_offset = max(0, int(offset))
+    if eff_offset == 0 and not all_turns and turns_limit > 0:
+        res = client.rpc(
+            "thread/turns/list",
+            {"threadId": thread_id, "limit": int(turns_limit), "itemsView": items_view},
+        )
+        data = list(res.get("data", []))
+        has_older = bool(res.get("nextCursor"))
+        return list(reversed(data)), has_older
+
+    needed = None if (all_turns or turns_limit <= 0) else (eff_offset + int(turns_limit))
+    collected: list[dict] = []
+    cursor: str | None = None
+    for _ in range(50):
+        page_limit = 50 if needed is None else min(50, max(1, needed - len(collected)))
+        params: dict = {"threadId": thread_id, "limit": page_limit, "itemsView": items_view}
+        if cursor:
+            params["cursor"] = cursor
+        res = client.rpc("thread/turns/list", params)
+        batch = list(res.get("data", []))
+        collected.extend(batch)
+        cursor = res.get("nextCursor")
+        if not cursor or not batch:
+            break
+        if needed is not None and len(collected) >= needed:
+            break
+
+    if all_turns or turns_limit <= 0:
+        selected = collected[eff_offset:]
+        has_older = bool(cursor)
+    else:
+        selected = collected[eff_offset : eff_offset + int(turns_limit)]
+        has_older = len(collected) > (eff_offset + int(turns_limit)) or bool(cursor)
+    return list(reversed(selected)), has_older
+
+
 def inspect_thread(
     thread_id: str,
-    turns_limit: int = 3,
+    turns_limit: int = 4,
     full: bool = False,
     socket_path: str | None = None,
     message_id: str | None = None,
+    *,
+    offset: int = 0,
+    all_turns: bool = False,
+    include_tools: bool = False,
 ) -> dict:
     thread_id = validate_session_id(thread_id)
     if message_id is not None:
@@ -459,7 +511,14 @@ def inspect_thread(
         raise RuntimeError(f"Codex daemon unavailable: {daemon}")
     with CodexRPCClient(daemon["socketPath"]) as client:
         thread = client.rpc("thread/read", {"threadId": thread_id, "includeTurns": False})["thread"]
-        turns = _latest_turns(client, thread_id, limit=turns_limit, full=full or message_id is not None)
+        turns, has_older = _fetch_turns_window(
+            client,
+            thread_id,
+            turns_limit=turns_limit,
+            offset=offset,
+            all_turns=all_turns,
+            full=full or message_id is not None,
+        )
     parsed_turns = []
     for turn in turns:
         entry = {
@@ -470,9 +529,14 @@ def inspect_thread(
         if full:
             msgs = []
             for item in turn.get("items", []):
+                kind = item.get("type")
                 txt = _extract_item_text(item)
                 if txt:
-                    msgs.append({"type": item.get("type"), "text": txt})
+                    role = "user" if kind == "userMessage" else "assistant"
+                    msgs.append({"role": role, "type": kind, "text": txt})
+                elif include_tools and kind not in {"userMessage", "agentMessage", "reasoning"}:
+                    summary = item.get("command") or item.get("tool") or item.get("name") or kind
+                    msgs.append({"role": "tool", "type": kind, "summary": str(summary)[:300]})
             entry["messages"] = msgs
         parsed_turns.append(entry)
     result = {
@@ -482,6 +546,15 @@ def inspect_thread(
         "cwd": thread.get("cwd") or "",
         "status": thread.get("status"),
         "turns": parsed_turns,
+        "history": build_history_pagination(
+            f"codex:{thread_id}",
+            returned_turns=len(parsed_turns),
+            offset=offset,
+            turns_limit=turns_limit,
+            all_turns=all_turns,
+            has_older=has_older,
+            source_path=thread.get("path") or None,
+        ),
     }
     if message_id is not None:
         result["message_evidence"], _ = _message_evidence(turns, message_id)

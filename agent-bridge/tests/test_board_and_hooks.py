@@ -48,6 +48,7 @@ class TestWorkspaceBoardAndHooks(unittest.TestCase):
             {
                 "AGENT_BRIDGE_STATE_DIR": str(Path(self.td.name) / "state"),
                 "AGENT_BRIDGE_ANTIGRAVITY_PROJECTS_DIR": str(self.projects_dir),
+                "AGENT_BRIDGE_OPENCODE_DB": str(Path(self.td.name) / "no-opencode.db"),
             },
             clear=False,
         )

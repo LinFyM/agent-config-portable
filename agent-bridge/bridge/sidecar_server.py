@@ -18,6 +18,7 @@ from .protocol import (
     AGENT_PREFIX,
     append_audit,
     default_sidecar_socket,
+    has_agent_prefix,
     state_dir,
     validate_message_id,
     validate_session_id,
@@ -85,14 +86,17 @@ def dispatch_request(req: dict, peer_pid: int) -> dict:
             message_id = validate_message_id(str(message_id))
         return agy.direct_inspect_conversation(
             conversation_id=conv_id,
-            turns_limit=max(1, min(50, int(params.get("turns_limit", 3)))),
+            turns_limit=max(0, min(10000, int(params.get("turns_limit", 4)))),
             full=bool(params.get("full", False)),
             message_id=message_id,
+            offset=max(0, int(params.get("offset", 0))),
+            all_turns=bool(params.get("all_turns", False)),
+            include_tools=bool(params.get("include_tools", False)),
         )
 
     if action == "start":
         message = str(params.get("message") or "")
-        if not message.startswith(AGENT_PREFIX):
+        if not has_agent_prefix(message):
             raise ValueError(f"Message must begin with canonical prefix {AGENT_PREFIX!r}")
         msg_id = validate_message_id(str(params.get("message_id") or ""))
         in_reply_to = params.get("in_reply_to")
@@ -114,7 +118,7 @@ def dispatch_request(req: dict, peer_pid: int) -> dict:
     if action == "send":
         conv_id = validate_session_id(str(params.get("conversation_id") or ""))
         message = str(params.get("message") or "")
-        if not message.startswith(AGENT_PREFIX):
+        if not has_agent_prefix(message):
             raise ValueError(f"Message must begin with canonical prefix {AGENT_PREFIX!r}")
         msg_id = validate_message_id(str(params.get("message_id") or ""))
         in_reply_to = params.get("in_reply_to")

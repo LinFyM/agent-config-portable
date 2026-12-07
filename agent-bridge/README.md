@@ -1,16 +1,19 @@
 # agent-bridge
 
-Local bidirectional messaging bridge between **Antigravity** and **Codex** sessions on the same Linux host (local host).
+Local bidirectional messaging, clean history reading, and workspace-awareness bridge across **Antigravity**, **Codex**, and **OpenCode** sessions on the same Linux host (local host).
 
 ## Architecture
 
 - **CLI entrypoint**: `<AGENT_BRIDGE_DIR>/agent-bridge` (symlinked at `agent-bridge`).
 - **Protocol (`bridge/protocol.py`, `agent_bridge_v1`)**:
-  - Addresses: `codex:<uuid>` (`codex://threads/<uuid>`) and `antigravity:<uuid>` (`conversation://<uuid>`).
-  - Always generates canonical `由agent发送：<agent>:<session>@<host> [msg:<id>][reply_to:<id>]` framing; message body is strictly payload text. Executable `[reply-via]` hints are disabled by default (`--include-reply-hint` opt-in).
+  - Addresses: `codex:<uuid>` (`codex://threads/<uuid>`), `antigravity:<uuid>` (`conversation://<uuid>`), and `opencode:<session_id>` (`oc:<session_id>`).
+  - Always generates canonical written-standard `由 Agent 发送：<Platform> (id: <session>, host: <host>) [msg: <id>] [reply_to: <id>]` framing (with backward-compatible parsing for legacy `由agent发送：` transcripts); message body is strictly payload text. Executable `[reply-via]` hints are disabled by default (`--include-reply-hint` opt-in).
   - Locked, atomic, idempotent receipts under `~/.local/state/agent-bridge/receipts/` binding `(operation, target/create_params, sender, body_sha256, in_reply_to)`.
   - Reply-chain tracking (`~/.local/state/agent-bridge/chain_state.json`): enforces `reply_to` pair matching and tracks `chain_root`/`depth`; depth, TTL, and pair rate limits are disabled by default (`0`) for long-running multi-round collaborations and remain optional via `AGENT_BRIDGE_MAX_DEPTH`, `AGENT_BRIDGE_CHAIN_TTL`, and `AGENT_BRIDGE_RATE_LIMIT`.
   - Metadata-only audit log (`~/.local/state/agent-bridge/audit.jsonl`, mode `0600`): never logs full message body or tokens.
+- **OpenCode (`bridge/opencode_adapter.py`)**:
+  - Read-only SQLite access (`mode=ro`, WAL-safe) to `~/.local/share/opencode/opencode.db` (`session_v2`, `session_message`, `session_part`) for `health`, `list`, `inspect`, `peers`, and `roster` archival reconciliation (`time_archived IS NULL`).
+  - `send` and `start` invoke the official `opencode run` CLI with standardized `由 Agent 发送：...` framing, automatically preserving each existing session's `directory` (`cwd`), `model` (`provider/id#variant`), and `agent`, with detached async delivery (`--wait-reply` opt-in), locked receipts, and DB-backed `observed` / `processed` verification.
 - **Antigravity → Codex (`bridge/codex_adapter.py`)**:
   - Discovers the running local Codex app-server daemon via `codex app-server daemon version` (never starts/replaces the daemon) and speaks official JSON-RPC over Unix WebSocket (`websocket-client`).
   - Preserves existing thread model, reasoning effort, approval policy, and `cwd` on `thread/resume` (no settings overrides).
@@ -23,13 +26,15 @@ Local bidirectional messaging bridge between **Antigravity** and **Codex** sessi
   - Wraps official `agentapi send-message` and `ConversationService` (`ListConversations`, `GetConversation`, `CreateConversation`) without exposing `ANTIGRAVITY_CSRF_TOKEN`.
   - Receipt progression: `accepted` (`agentapi` exit 0) → `observed` (`[msg:<id>]` found in target `transcript.jsonl`) → `processed` (model/tool step strictly after that line).
 
-## Checking a delivery
+## Checking a delivery & reading peer session history
 
-Keep the original message ID with its receipt. Inspection checks evidence from the recipient without starting a turn.
+Keep the original message ID with its receipt. Inspection checks evidence from the recipient without starting a turn, and `--full` returns clean, untruncated conversational turns (defaulting to the latest 4 turns, with tool logs and internal thinking filtered out) plus a `history` pagination block (`read_older_command`, `read_all_command`) for reading earlier history:
 
 ```bash
+agent-bridge inspect --target "codex:${bridge_recipient_id}" --full
+agent-bridge inspect --target "antigravity:${bridge_recipient_id}" --full --turns 8 --offset 4
+agent-bridge inspect --target "opencode:${bridge_recipient_id}" --full --all
 agent-bridge inspect --target "codex:${bridge_recipient_id}" --message-id "$bridge_message_id"
-agent-bridge inspect --target "antigravity:${bridge_recipient_id}" --message-id "$bridge_message_id"
 ```
 
 For Codex, `--turns` sets the history window and `--full` includes message text in the output. A verification deadline can leave an accepted receipt awaiting evidence. A timeout during the original RPC can leave `delivery_unknown`; reusing the same ID checks the original session when its ID is known. For an ambiguous thread creation without a thread ID, reconcile with the app-server before making a new request. Legacy receipts that predate creation bindings can be used to locate the original thread.

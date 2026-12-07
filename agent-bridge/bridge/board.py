@@ -12,6 +12,7 @@ from urllib.parse import unquote, urlparse
 
 from . import antigravity_adapter as agy
 from . import codex_adapter as codex
+from . import opencode_adapter as opencode
 from .protocol import atomic_write_json, receipt_lock, state_dir, utc_now
 
 
@@ -526,6 +527,47 @@ def _query_antigravity_peers(
     return peers[:limit], warnings, True
 
 
+def _query_opencode_peers(repo_id: str, checkout_root: str, self_key: str, limit: int) -> tuple[list[dict], list[str]]:
+    peers: list[dict] = []
+    warnings: list[str] = []
+    if not opencode.default_db_path().is_file():
+        return peers, warnings
+    ident_cache: dict[str, dict[str, str | bool]] = {}
+    try:
+        res = opencode.list_sessions(limit=max(limit * 3, 25), archived=False)
+        for sess in res.get("sessions", []):
+            addr = sess.get("address", "")
+            if addr == self_key:
+                continue
+            sess_cwd = sess.get("cwd") or ""
+            if not sess_cwd:
+                continue
+            ident = ident_cache.get(sess_cwd)
+            if ident is None:
+                if not Path(sess_cwd).exists():
+                    continue
+                ident = resolve_workspace_identity(sess_cwd)
+                ident_cache[sess_cwd] = ident
+            if ident["repo_id"] != repo_id:
+                continue
+            peers.append(
+                {
+                    "address": addr,
+                    "agent": "opencode",
+                    "id": sess.get("id"),
+                    "title": (sess.get("title") or "")[:100],
+                    "status": sess.get("status") or "idle",
+                    "cwd": sess_cwd,
+                    "checkout_root": ident["checkout_root"],
+                    "same_checkout": ident["checkout_root"] == checkout_root,
+                    "updated": sess.get("updatedAt"),
+                }
+            )
+    except Exception as err:
+        warnings.append(f"opencode_peers_unavailable: {err}")
+    return peers[:limit], warnings
+
+
 def _write_peer_cache(repo_id: str, payload: dict) -> None:
     cpath = peer_cache_path()
     try:
@@ -574,9 +616,10 @@ def discover_live_peers(
     warnings: list[str] = []
     agy_mapped = False
 
-    pool = ThreadPoolExecutor(max_workers=2)
+    pool = ThreadPoolExecutor(max_workers=3)
     f_codex = pool.submit(_query_codex_peers, repo_id, checkout_root, self_key, limit, codex_socket)
     f_agy = pool.submit(_query_antigravity_peers, repo_id, checkout_root, self_key, limit, antigravity_socket)
+    f_oc = pool.submit(_query_opencode_peers, repo_id, checkout_root, self_key, limit)
     try:
         rem = max(0.01, deadline - time.monotonic())
         try:
@@ -593,6 +636,14 @@ def discover_live_peers(
             warnings.extend(a_warn)
         except FutureTimeout:
             warnings.append(f"antigravity_peers_timeout>{timeout}s")
+
+        rem = max(0.01, deadline - time.monotonic())
+        try:
+            o_peers, o_warn = f_oc.result(timeout=rem)
+            peers.extend(o_peers)
+            warnings.extend(o_warn)
+        except FutureTimeout:
+            warnings.append(f"opencode_peers_timeout>{timeout}s")
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
@@ -626,7 +677,7 @@ def show_board(
     self_key = _sender_key(current_sender) if current_sender else ""
     self_known = bool(
         current_sender
-        and current_sender.get("agent") in ("codex", "antigravity")
+        and current_sender.get("agent") in ("codex", "antigravity", "opencode")
         and current_sender.get("session_id")
         and current_sender.get("session_id") != "unknown"
     )

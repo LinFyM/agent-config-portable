@@ -15,8 +15,17 @@ import uuid
 
 
 PROTOCOL_VERSION = "agent_bridge_v1"
-SUPPORTED_AGENTS = ("codex", "antigravity")
-AGENT_PREFIX = "由agent发送："
+SUPPORTED_AGENTS = ("codex", "antigravity", "opencode")
+READABLE_AGENTS = ("codex", "antigravity", "opencode")
+AGENT_PREFIX = "由 Agent 发送："
+LEGACY_AGENT_PREFIXES = ("由 Agent 发送：", "由agent发送：")
+AGENT_DISPLAY_NAMES = {
+    "codex": "Codex",
+    "antigravity": "Antigravity",
+    "opencode": "OpenCode",
+    "cli": "CLI",
+}
+_HEADER_MSG_ID_RE = re.compile(r"\[msg:\s*([A-Za-z0-9][A-Za-z0-9_-]{7,95})\]")
 
 DELIVERY_DONE_STATUSES = frozenset({"accepted", "observed", "processed", "steered", "processing_verified"})
 DELIVERY_AMBIGUOUS_STATUSES = frozenset({"creating", "sending", "delivery_unknown"})
@@ -94,7 +103,7 @@ def server_receipt_path(target_agent: str, message_id: str) -> Path:
     return path
 
 
-def parse_address(address: str) -> tuple[str, str]:
+def parse_address(address: str, *, allow_readonly: bool = False) -> tuple[str, str]:
     """Parse '<agent>:<session_id>', 'codex://threads/<id>', or 'conversation://<id>'."""
     raw = address.strip()
     m = re.match(r"^codex://threads/([A-Za-z0-9._-]+)$", raw)
@@ -109,9 +118,54 @@ def parse_address(address: str) -> tuple[str, str]:
     agent = agent.strip().lower()
     if agent == "agy":
         agent = "antigravity"
-    if agent not in SUPPORTED_AGENTS:
-        raise ValueError(f"Unsupported agent {agent!r}; expected one of {', '.join(SUPPORTED_AGENTS)}")
+    elif agent == "oc":
+        agent = "opencode"
+    allowed = READABLE_AGENTS if allow_readonly else SUPPORTED_AGENTS
+    if agent not in allowed:
+        raise ValueError(f"Unsupported agent {agent!r}; expected one of {', '.join(allowed)}")
     return agent, validate_session_id(session_id)
+
+
+def build_history_pagination(
+    address: str,
+    *,
+    returned_turns: int,
+    offset: int,
+    turns_limit: int,
+    all_turns: bool,
+    has_older: bool,
+    total_turns: int | None = None,
+    turn_index_range: list[int] | None = None,
+    source_path: str | None = None,
+) -> dict:
+    """Build uniform history pagination metadata and exact follow-up commands for models."""
+    eff_offset = max(0, int(offset))
+    next_offset = eff_offset + returned_turns
+    next_batch = max(turns_limit if turns_limit > 0 else 8, 8)
+    info: dict = {
+        "returned_turns": returned_turns,
+        "offset_from_latest": eff_offset,
+        "has_older": bool(has_older),
+        "all_returned": bool(all_turns or not has_older),
+        "read_older_command": (
+            f"agent-bridge inspect --target {address} --full --turns {next_batch} --offset {next_offset}"
+            if has_older
+            else None
+        ),
+        "read_all_command": (
+            f"agent-bridge inspect --target {address} --full --all"
+            if has_older
+            else None
+        ),
+    }
+    if total_turns is not None:
+        info["total_turns"] = total_turns
+        info["older_turns_count"] = max(0, total_turns - next_offset)
+    if turn_index_range is not None:
+        info["turn_index_range"] = turn_index_range
+    if source_path:
+        info["source_path"] = source_path
+    return info
 
 
 def detect_sender(
@@ -152,6 +206,22 @@ def detect_sender(
     }
 
 
+def has_agent_prefix(text: str) -> bool:
+    return any(text.startswith(prefix) for prefix in LEGACY_AGENT_PREFIXES)
+
+
+def extract_header_message_id(text: str) -> str | None:
+    first_line = text.partition("\n")[0]
+    if not has_agent_prefix(first_line):
+        return None
+    m = _HEADER_MSG_ID_RE.search(first_line)
+    return m.group(1) if m else None
+
+
+def contains_message_id_marker(text: str, message_id: str) -> bool:
+    return f"[msg: {message_id}]" in text or f"[msg:{message_id}]" in text
+
+
 def format_agent_message(
     body: str,
     sender: dict[str, str],
@@ -159,19 +229,20 @@ def format_agent_message(
     in_reply_to: str | None = None,
     include_reply_hint: bool = False,
 ) -> tuple[str, str]:
-    """Always generate canonical display header; treat body strictly as payload text."""
+    """Always generate canonical written-standard header; treat body strictly as payload text."""
     text = body.strip()
     if not text:
         raise ValueError("Message body is empty")
     msg_id = validate_message_id(message_id) if message_id else str(uuid.uuid4())
     reply_id = validate_message_id(in_reply_to) if in_reply_to else None
 
-    from_agent = sender.get("agent", "unknown")
+    from_agent = (sender.get("agent") or "unknown").strip().lower()
+    from_display = AGENT_DISPLAY_NAMES.get(from_agent, from_agent.capitalize())
     from_session = sender.get("session_id", "unknown")
     host = sender.get("host", "localhost")
-    header = f"{AGENT_PREFIX}{from_agent}:{from_session}@{host} [msg:{msg_id}]"
+    header = f"{AGENT_PREFIX}{from_display} (id: {from_session}, host: {host}) [msg: {msg_id}]"
     if reply_id:
-        header += f" [reply_to:{reply_id}]"
+        header += f" [reply_to: {reply_id}]"
 
     lines = [header]
     if include_reply_hint and from_agent in SUPPORTED_AGENTS and from_session != "unknown":

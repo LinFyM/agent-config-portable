@@ -10,6 +10,7 @@ import uuid
 from . import antigravity_adapter as agy
 from . import board
 from . import codex_adapter as codex
+from . import opencode_adapter as opencode
 from . import roster
 from .protocol import PROTOCOL_VERSION, detect_sender, format_agent_message, parse_address
 
@@ -31,9 +32,10 @@ def _print_json(data: dict) -> None:
 def cmd_health(args: argparse.Namespace) -> int:
     codex_status = codex.discover_codex_daemon(args.codex_socket)
     agy_status = agy.health(Path(args.antigravity_socket) if args.antigravity_socket else None)
+    oc_status = opencode.health()
     sender = detect_sender()
     out = {
-        "ok": bool(codex_status.get("ok") and agy_status.get("ok")),
+        "ok": bool(codex_status.get("ok") and agy_status.get("ok") and (not oc_status.get("available") or oc_status.get("ok"))),
         "protocol_version": PROTOCOL_VERSION,
         "caller": sender,
         "codex": {
@@ -44,6 +46,7 @@ def cmd_health(args: argparse.Namespace) -> int:
             "error": codex_status.get("error"),
         },
         "antigravity": agy_status,
+        "opencode": oc_status,
     }
     _print_json(out)
     return 0 if out["ok"] else 1
@@ -66,12 +69,22 @@ def cmd_list(args: argparse.Namespace) -> int:
             include_archived=bool(args.archived),
             socket_path=Path(args.antigravity_socket) if args.antigravity_socket else None,
         )
+    if args.agent in ("opencode", "all"):
+        if args.agent == "opencode" or opencode.default_db_path().is_file():
+            results["opencode"] = opencode.list_sessions(
+                limit=args.limit,
+                search=args.search,
+                cwd=args.cwd,
+                archived=True if args.archived else False,
+            )
+        else:
+            results["opencode"] = {"agent": "opencode", "available": False, "sessions": []}
     _print_json(results if args.agent == "all" else results[args.agent])
     return 0
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:
-    agent, session_id = parse_address(args.target)
+    agent, session_id = parse_address(args.target, allow_readonly=True)
     if agent == "codex":
         res = codex.inspect_thread(
             session_id,
@@ -79,14 +92,30 @@ def cmd_inspect(args: argparse.Namespace) -> int:
             full=args.full,
             socket_path=args.codex_socket,
             message_id=args.message_id,
+            offset=args.offset,
+            all_turns=args.all,
+            include_tools=args.include_tools,
         )
-    else:
+    elif agent == "antigravity":
         res = agy.inspect_conversation(
             session_id,
             turns_limit=args.turns,
             full=args.full,
             message_id=args.message_id,
             socket_path=Path(args.antigravity_socket) if args.antigravity_socket else None,
+            offset=args.offset,
+            all_turns=args.all,
+            include_tools=args.include_tools,
+        )
+    else:
+        res = opencode.inspect_session(
+            session_id,
+            turns_limit=args.turns,
+            full=args.full,
+            offset=args.offset,
+            all_turns=args.all,
+            include_tools=args.include_tools,
+            message_id=args.message_id,
         )
     _print_json(res)
     return 0
@@ -96,16 +125,25 @@ def cmd_start(args: argparse.Namespace) -> int:
     agent = args.agent.lower()
     if agent == "agy":
         agent = "antigravity"
+    elif agent == "oc":
+        agent = "opencode"
 
     if agent == "antigravity":
         if args.effort:
             raise ValueError("--effort is only supported for --agent codex")
         if args.wait_reply:
-            raise ValueError("--wait-reply is only supported for --agent codex")
+            raise ValueError("--wait-reply is only supported for --agent codex or opencode")
         if args.cwd:
-            raise ValueError("--cwd is only supported for --agent codex; use --project-id for antigravity")
+            raise ValueError("--cwd is only supported for --agent codex or opencode; use --project-id for antigravity")
         if args.receipt:
             raise ValueError("--receipt is server-controlled for antigravity; pass --message-id for idempotent retries")
+    elif agent == "opencode":
+        if args.effort:
+            raise ValueError("--effort is only supported for --agent codex; pass --model provider/model#variant for opencode")
+        if args.project_id or args.tag:
+            raise ValueError("--project-id and --tag are only supported for --agent antigravity")
+        if args.receipt:
+            raise ValueError("--receipt is server-controlled for opencode; pass --message-id for idempotent retries")
     else:
         if args.project_id or args.tag:
             raise ValueError("--project-id and --tag are only supported for --agent antigravity")
@@ -137,7 +175,7 @@ def cmd_start(args: argparse.Namespace) -> int:
             socket_path=args.codex_socket,
             in_reply_to=args.in_reply_to,
         )
-    else:
+    elif agent == "antigravity":
         res = agy.start_conversation(
             message=formatted,
             message_id=msg_id,
@@ -148,6 +186,19 @@ def cmd_start(args: argparse.Namespace) -> int:
             tags=args.tag or None,
             in_reply_to=args.in_reply_to,
             socket_path=Path(args.antigravity_socket) if args.antigravity_socket else None,
+        )
+    else:
+        res = opencode.start_session(
+            message=formatted,
+            message_id=msg_id,
+            sender=sender,
+            cwd=args.cwd,
+            title=args.title,
+            model=args.model,
+            in_reply_to=args.in_reply_to,
+            verify_seconds=min(args.verify_seconds, 60.0),
+            wait_reply=args.wait_reply,
+            reply_timeout=args.reply_timeout,
         )
     _print_json(res)
     return 0
@@ -160,9 +211,16 @@ def cmd_send(args: argparse.Namespace) -> int:
         if args.mode is not None:
             raise ValueError("--mode is only supported for codex targets")
         if args.wait_reply:
-            raise ValueError("--wait-reply is only supported for codex targets")
+            raise ValueError("--wait-reply is only supported for codex or opencode targets")
         if args.receipt:
             raise ValueError("--receipt is server-controlled for antigravity; pass --message-id for idempotent retries")
+    elif agent == "opencode":
+        if args.mode is not None:
+            raise ValueError("--mode is only supported for codex targets")
+        if args.title:
+            raise ValueError("--title on send is only supported for antigravity targets")
+        if args.receipt:
+            raise ValueError("--receipt is server-controlled for opencode; pass --message-id for idempotent retries")
     else:
         if args.title:
             raise ValueError("--title on send is only supported for antigravity targets")
@@ -193,7 +251,7 @@ def cmd_send(args: argparse.Namespace) -> int:
             socket_path=args.codex_socket,
             in_reply_to=args.in_reply_to,
         )
-    else:
+    elif agent == "antigravity":
         verify_sec = args.verify_seconds if args.verify_seconds is not None else 3.0
         res = agy.send_message(
             conversation_id=session_id,
@@ -204,6 +262,18 @@ def cmd_send(args: argparse.Namespace) -> int:
             in_reply_to=args.in_reply_to,
             verify_seconds=verify_sec,
             socket_path=Path(args.antigravity_socket) if args.antigravity_socket else None,
+        )
+    else:
+        verify_sec = args.verify_seconds if args.verify_seconds is not None else 10.0
+        res = opencode.send_message(
+            session_id=session_id,
+            message=formatted,
+            message_id=msg_id,
+            sender=sender,
+            in_reply_to=args.in_reply_to,
+            verify_seconds=verify_sec,
+            wait_reply=args.wait_reply,
+            reply_timeout=args.reply_timeout,
         )
     _print_json(res)
     return 0
@@ -356,28 +426,31 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("health", help="Check reachability of Codex daemon and Antigravity bridge")
     sp.set_defaults(func=cmd_health)
 
-    sp = sub.add_parser("list", help="List sessions on codex, antigravity, or all")
-    sp.add_argument("--agent", choices=("codex", "antigravity", "all"), default="all")
+    sp = sub.add_parser("list", help="List sessions on codex, antigravity, opencode, or all")
+    sp.add_argument("--agent", choices=("codex", "antigravity", "opencode", "all"), default="all")
     sp.add_argument("--limit", type=int, default=10)
-    sp.add_argument("--search", help="Search term (codex)")
-    sp.add_argument("--cwd", help="Filter by cwd (codex)")
+    sp.add_argument("--search", help="Search term (codex/opencode)")
+    sp.add_argument("--cwd", help="Filter by cwd (codex/opencode)")
     sp.add_argument("--project-id", help="Filter by projectId (antigravity)")
     sp.add_argument("--archived", action="store_true")
     sp.set_defaults(func=cmd_list)
 
-    sp = sub.add_parser("inspect", help="Inspect a target session's status and recent turns")
-    sp.add_argument("--target", required=True, help="Target address: codex:<id> or antigravity:<id>")
-    sp.add_argument("--turns", type=int, default=3)
-    sp.add_argument("--full", action="store_true", help="Include turn message text / transcript tail")
+    sp = sub.add_parser("inspect", help="Inspect a target session's status and clean conversation history")
+    sp.add_argument("--target", required=True, help="Target address: codex:<id>, antigravity:<id>, or opencode:<id>")
+    sp.add_argument("--turns", type=int, default=4, help="Number of recent conversational turns to return (default: 4; 0 = all)")
+    sp.add_argument("--offset", type=int, default=0, help="Skip N newest turns to paginate backwards into older history")
+    sp.add_argument("--all", action="store_true", help="Return all conversational turns from start to latest")
+    sp.add_argument("--full", action="store_true", help="Include complete untruncated user/assistant message text")
+    sp.add_argument("--include-tools", action="store_true", help="Also include tool call names/outputs (default: clean conversation only)")
     sp.add_argument("--message-id", help="Check observed/processed evidence for a specific message ID")
     sp.set_defaults(func=cmd_inspect)
 
-    sp = sub.add_parser("start", help="Start a new session on codex or antigravity with an initial message")
-    sp.add_argument("--agent", choices=("codex", "antigravity", "agy"), required=True)
-    sp.add_argument("--cwd", help="Working directory (codex only)")
+    sp = sub.add_parser("start", help="Start a new session on codex, antigravity, or opencode with an initial message")
+    sp.add_argument("--agent", choices=("codex", "antigravity", "agy", "opencode", "oc"), required=True)
+    sp.add_argument("--cwd", help="Working directory (codex/opencode)")
     sp.add_argument("--title", help="Session title")
     sp.add_argument("--project-id", help="Antigravity projectId (antigravity only)")
-    sp.add_argument("--model", help="Explicit model ID (omit to inherit user default)")
+    sp.add_argument("--model", help="Explicit model ID (for opencode: provider/model#variant)")
     sp.add_argument("--effort", help="Reasoning effort override (codex only: low|medium|high|xhigh|max|ultra)")
     sp.add_argument("--tag", action="append", help="Tag (antigravity only, repeatable)")
     sp.add_argument("--message", help="Inline message text (or '-' for stdin)")
@@ -389,12 +462,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--include-reply-hint", action="store_true", help="Opt-in: append [reply-via] command hint")
     sp.add_argument("--receipt", help="Explicit receipt JSON path (codex only)")
     sp.add_argument("--verify-seconds", type=float, default=60.0)
-    sp.add_argument("--wait-reply", action="store_true", help="Wait for Codex turn completion via WS events (codex only)")
+    sp.add_argument("--wait-reply", action="store_true", help="Wait for turn completion (codex/opencode)")
     sp.add_argument("--reply-timeout", type=float, default=300.0)
     sp.set_defaults(func=cmd_start)
 
-    sp = sub.add_parser("send", help="Send an authorized message to an existing codex or antigravity session")
-    sp.add_argument("--to", required=True, help="Target address: codex:<id> or antigravity:<id>")
+    sp = sub.add_parser("send", help="Send an agent-bridge message to an existing codex, antigravity, or opencode session")
+    sp.add_argument("--to", required=True, help="Target address: codex:<id>, antigravity:<id>, or opencode:<id>")
     sp.add_argument("--message", help="Inline message text (or '-' for stdin)")
     sp.add_argument("--message-file", help="UTF-8 file containing the message")
     sp.add_argument("--title", help="Notification title (antigravity only)")
@@ -405,12 +478,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--include-reply-hint", action="store_true", help="Opt-in: append [reply-via] command hint")
     sp.add_argument("--mode", choices=("auto", "steer", "start"), help="Codex delivery mode (default: auto)")
     sp.add_argument("--receipt", help="Explicit receipt JSON path (codex only)")
-    sp.add_argument("--verify-seconds", type=float, default=None, help="Verify wait seconds (default: 60 codex, 3 antigravity)")
-    sp.add_argument("--wait-reply", action="store_true", help="Wait for Codex turn completion via WS events (codex only)")
+    sp.add_argument("--verify-seconds", type=float, default=None, help="Verify wait seconds (default: 60 codex, 3 antigravity, 10 opencode)")
+    sp.add_argument("--wait-reply", action="store_true", help="Wait for turn completion (codex/opencode)")
     sp.add_argument("--reply-timeout", type=float, default=300.0)
     sp.set_defaults(func=cmd_send)
 
-    sp = sub.add_parser("peers", help="Discover concurrent Codex and Antigravity sessions in the same repository")
+    sp = sub.add_parser("peers", help="Discover concurrent Codex, Antigravity, and OpenCode sessions in the same repository")
     sp.add_argument("--cwd", default=".", help="Workspace directory (resolved to git common-dir / checkout root)")
     sp.add_argument("--limit", type=int, default=8)
     sp.add_argument("--timeout", type=float, default=1.0, help="Concurrent peer discovery deadline in seconds")
