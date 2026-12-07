@@ -171,6 +171,7 @@ def direct_list_conversations(
                 "address": f"antigravity:{conv.get('id')}",
                 "id": conv.get("id"),
                 "title": ann.get("title") or st.get("summary") or "",
+                "archived": bool(ann.get("archived", False)),
                 "runState": st.get("runState") or "",
                 "updateTime": st.get("updateTime") or "",
                 "projectId": meta.get("projectId") or "",
@@ -535,6 +536,44 @@ def inspect_conversation(
         },
         socket_path=socket_path,
     )
+
+
+def check_conversation_liveness(
+    conversation_id: str,
+    socket_path: Path | None = None,
+) -> dict:
+    """Classify an Antigravity conversation as active, archived, deleted, or unknown (fail-open)."""
+    conv_id = validate_session_id(conversation_id)
+    try:
+        info = inspect_conversation(conv_id, turns_limit=1, full=False, socket_path=socket_path)
+    except Exception as err:
+        msg = str(err)
+        if "HTTP 404" in msg or '"not_found"' in msg or "not_found:" in msg:
+            return {"id": conv_id, "state": "deleted", "alive": False}
+        return {"id": conv_id, "state": "unknown", "alive": None, "warning": msg}
+
+    ann = info.get("annotations") or {}
+    st = info.get("state") or {}
+    title = (ann.get("title") or st.get("summary") or "")[:100]
+    run_state = st.get("runState") or ""
+    updated = st.get("updateTime") or ""
+    if bool(ann.get("archived", False)):
+        return {
+            "id": conv_id,
+            "state": "archived",
+            "alive": False,
+            "title": title,
+            "status": run_state,
+            "updated": updated,
+        }
+    return {
+        "id": conv_id,
+        "state": "active",
+        "alive": True,
+        "title": title,
+        "status": run_state,
+        "updated": updated,
+    }
 
 
 def start_conversation(

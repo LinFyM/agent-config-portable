@@ -2,13 +2,13 @@
 
 Single-source-of-truth (SSOT) global instructions (`AGENTS.md`), curated cross-agent skills, platform adapters (**Codex**, **Antigravity**, **OpenCode**), and the local bidirectional **agent-bridge** messaging & workspace-awareness toolkit.
 
-Last synchronized: **2026-12-06**.
+Last synchronized: **2026-12-07**.
 
 ## Repository Layout
 
-- `shared/AGENTS.md`: Portable global instructions shared across Codex, Antigravity, and OpenCode, including default multi-agent workspace awareness (`agent-bridge board` / `peers`) and cross-agent delegation/discussion rules. Locally, you can maintain a single `local/AGENTS.md` with private machine details wrapped in `<!-- local-only:start -->` ... `<!-- local-only:end -->`; all three agents point directly to that single file (zero build step on edits), and `export_portable.py` strips the local-only block automatically when exporting.
-- `shared/skills/`: 30 curated, agent-neutral skills (all under Antigravity's 24 KB limit, with skill-relative script paths). Includes `cross-agent-messaging`.
-- `adapters/codex/`: 11 Codex/OpenAI/MCP-specific skills (`codex-session-messaging`, `codex-persistent-terminal`, `gh-codex-cloud-review`, `chatgpt-apps`, `chatgpt-share-extractor`, `transcribe`, `dispatching-parallel-agents`, `hf-mcp`, `hugging-face-jobs`, `hugging-face-model-trainer`, `screenshot`), sanitized `config.template.toml`, and `hooks.template.json`.
+- `shared/AGENTS.md`: Portable global instructions shared across Codex, Antigravity, and OpenCode, including self-maintaining per-project session rosters (`agent-bridge roster`), workspace awareness (`agent-bridge board`), unified cross-session messaging, and autonomous lifecycle hygiene. Locally, you can maintain a single `local/AGENTS.md` with private machine details wrapped in `<!-- local-only:start -->` ... `<!-- local-only:end -->`; all three agents point directly to that single file (zero build step on edits), and `export_portable.py` strips the local-only block automatically when exporting.
+- `shared/skills/`: 30 curated, agent-neutral skills (all under Antigravity's 24 KB limit, with skill-relative script paths). Includes `cross-agent-messaging` (unified Codex↔Codex, Antigravity↔Antigravity, and Codex↔Antigravity messaging + roster + board) and `experiment-wakeup` (with bundled `scripts/notify_thread.py` for legacy Codex queue finalizers).
+- `adapters/codex/`: 10 Codex/OpenAI/MCP-specific skills (`dispatching-parallel-agents` for within-session Codex subagents, `codex-persistent-terminal`, `gh-codex-cloud-review`, `chatgpt-apps`, `chatgpt-share-extractor`, `transcribe`, `hf-mcp`, `hugging-face-jobs`, `hugging-face-model-trainer`, `screenshot`), sanitized `config.template.toml`, and `hooks.template.json`. (`codex-session-messaging` is retired as a skill and superseded by `cross-agent-messaging`.)
 - `adapters/antigravity/`: Templates for `skills.json` (excluding `playwright` in favor of Antigravity's native `browser` subagent), `hooks.json` (`SessionStart` workspace awareness), and the `agent-bridge` Sidecar (`sidecar.template.json`).
 - `adapters/opencode/`: OpenCode setup guide for binding `AGENTS.md` and `opencode.jsonc` `skills` without duplicate discovery.
 - `agent-bridge/`: Local bidirectional Antigravity ↔ Codex messaging CLI, official Antigravity Sidecar Unix-socket server (`0600` + `SO_PEERCRED`), shared workspace board (git common-dir / worktree-aware advisory file claims + concurrent peer discovery), low-latency metadata-only `SessionStart` / `UserPromptSubmit` hooks, and unit tests.

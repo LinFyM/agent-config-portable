@@ -10,6 +10,7 @@ import uuid
 from . import antigravity_adapter as agy
 from . import board
 from . import codex_adapter as codex
+from . import roster
 from .protocol import PROTOCOL_VERSION, detect_sender, format_agent_message, parse_address
 
 
@@ -232,6 +233,9 @@ def cmd_board(args: argparse.Namespace) -> int:
             task=args.task,
             files=files or None,
             ttl_seconds=args.ttl,
+            reconcile=not args.no_reconcile,
+            codex_socket=args.codex_socket,
+            antigravity_socket=Path(args.antigravity_socket) if args.antigravity_socket else None,
         )
         _print_json(res)
         return 0
@@ -274,6 +278,70 @@ def cmd_board(args: argparse.Namespace) -> int:
             _print_json(snap)
         return 0
     raise ValueError(f"Unknown board subcommand: {args.board_cmd!r}")
+
+
+def cmd_roster(args: argparse.Namespace) -> int:
+    sender = detect_sender(args.from_agent, args.from_session)
+    agy_sock = Path(args.antigravity_socket) if args.antigravity_socket else None
+    if args.roster_cmd == "register":
+        res = roster.register_roster(
+            args.cwd,
+            sender,
+            role=args.role,
+            purpose=args.purpose,
+            aliases=args.alias,
+            scope=args.scope,
+            replaces=args.replaces,
+            address_override=args.address,
+            reconcile=not args.no_reconcile,
+            codex_socket=args.codex_socket,
+            antigravity_socket=agy_sock,
+        )
+        _print_json(res)
+        return 0
+    if args.roster_cmd == "unregister":
+        res = roster.unregister_roster(
+            args.cwd,
+            sender,
+            address_override=args.address,
+            reason=args.reason,
+        )
+        _print_json(res)
+        return 0
+    if args.roster_cmd == "prune":
+        res = roster.prune_roster(
+            args.cwd,
+            codex_socket=args.codex_socket,
+            antigravity_socket=agy_sock,
+        )
+        _print_json(res)
+        return 0
+    if args.roster_cmd == "show":
+        res = roster.show_roster(
+            args.cwd,
+            current_sender=sender,
+            include_live=not args.snapshot_only,
+            limit=args.limit,
+            timeout=args.timeout,
+            codex_socket=args.codex_socket,
+            antigravity_socket=agy_sock,
+        )
+        _print_json(res)
+        return 0
+    if args.roster_cmd == "find":
+        res = roster.find_roster(
+            args.cwd,
+            args.query,
+            current_sender=sender,
+            include_live=not args.snapshot_only,
+            limit=args.limit,
+            timeout=args.timeout,
+            codex_socket=args.codex_socket,
+            antigravity_socket=agy_sock,
+        )
+        _print_json(res)
+        return 0
+    raise ValueError(f"Unknown roster subcommand: {args.roster_cmd!r}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -361,6 +429,7 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--file", action="append", help="Relative path or glob inside workspace (repeatable)")
     bp.add_argument("--files", help="Comma-separated paths/globs inside workspace")
     bp.add_argument("--ttl", type=int, default=board.DEFAULT_CLAIM_TTL, help="Claim lease TTL in seconds")
+    bp.add_argument("--no-reconcile", action="store_true", help="Skip live archival sweep of existing claims")
     bp.set_defaults(func=cmd_board)
 
     bp = bsub.add_parser("note", help="Record a recent workspace change note for peer agents")
@@ -380,13 +449,54 @@ def build_parser() -> argparse.ArgumentParser:
     bp.add_argument("--evidence", help="Optional commit SHA or verification summary")
     bp.set_defaults(func=cmd_board)
 
-    bp = bsub.add_parser("show", help="Show workspace claims, sibling worktrees, recent notes, and peer sessions")
+    bp = bsub.add_parser("show", help="Show workspace roster, claims, sibling worktrees, recent notes, and peer sessions")
     bp.add_argument("--cwd", default=".")
     bp.add_argument("--limit", type=int, default=8)
     bp.add_argument("--timeout", type=float, default=1.0, help="Live peer lookup deadline in seconds")
     bp.add_argument("--snapshot-only", action="store_true", help="Read local board + fresh cache only (no RPC)")
     bp.add_argument("--brief", action="store_true", help="Print metadata-only hook notice text")
     bp.set_defaults(func=cmd_board)
+
+    sp = sub.add_parser("roster", help="Self-maintaining per-repository active session roster (roles & purposes)")
+    sp.add_argument("--from-agent", help="Override caller agent identity")
+    sp.add_argument("--from-session", help="Override caller session ID")
+    rsub = sp.add_subparsers(dest="roster_cmd", required=True)
+
+    rp = rsub.add_parser("register", help="Register or update a session's project role and purpose")
+    rp.add_argument("--cwd", default=".")
+    rp.add_argument("--role", required=True, help="Concise project role (e.g. 总负责人, 固定执行, 方案头脑风暴)")
+    rp.add_argument("--purpose", required=True, help="Concise description of what this session owns or does")
+    rp.add_argument("--alias", action="append", help="Alternative name/nickname for lookup (repeatable or comma-separated)")
+    rp.add_argument("--scope", help="Optional files, modules, or domain owned by this session")
+    rp.add_argument("--replaces", action="append", help="Predecessor address replaced by this session (repeatable)")
+    rp.add_argument("--address", help="Explicit target address <agent>:<id> (defaults to current session)")
+    rp.add_argument("--no-reconcile", action="store_true", help="Skip live archival sweep before registering")
+    rp.set_defaults(func=cmd_roster)
+
+    rp = rsub.add_parser("show", help="Show active project roster, unregistered live peers, and recently retired sessions")
+    rp.add_argument("--cwd", default=".")
+    rp.add_argument("--limit", type=int, default=12)
+    rp.add_argument("--timeout", type=float, default=1.0)
+    rp.add_argument("--snapshot-only", action="store_true", help="Read local board only without live reconciliation")
+    rp.set_defaults(func=cmd_roster)
+
+    rp = rsub.add_parser("find", help="Find project sessions matching a role, alias, purpose, title, or address")
+    rp.add_argument("--cwd", default=".")
+    rp.add_argument("--query", required=True, help="Case-insensitive keyword to match against role/aliases/purpose/title")
+    rp.add_argument("--limit", type=int, default=12)
+    rp.add_argument("--timeout", type=float, default=1.0)
+    rp.add_argument("--snapshot-only", action="store_true")
+    rp.set_defaults(func=cmd_roster)
+
+    rp = rsub.add_parser("unregister", help="Explicitly retire a session from the project roster")
+    rp.add_argument("--cwd", default=".")
+    rp.add_argument("--address", help="Explicit target address <agent>:<id> (defaults to current session)")
+    rp.add_argument("--reason", default="ended", help="Short retirement reason")
+    rp.set_defaults(func=cmd_roster)
+
+    rp = rsub.add_parser("prune", help="Reconcile roster and claims against live runtimes, removing archived/deleted sessions")
+    rp.add_argument("--cwd", default=".")
+    rp.set_defaults(func=cmd_roster)
 
     return p
 

@@ -17,7 +17,7 @@ Before a long autonomous experiment starts, connect its **actual terminal event*
 ## Deliver and continue
 
 Deliver a concise event with a stable attempt identifier and the path to the outcome. Use the target platform's receipt-aware delivery facility:
-- **Codex recipient**: `codex-session-messaging` (`notify_thread.py`) for existing Codex↔Codex callbacks and queue recovery, or `agent-bridge send --to codex:<thread_id>`.
+- **Codex recipient**: `agent-bridge send --to codex:<thread_id> --message-id <attempt_id> --message-file <path>` (preferred unified path), or bundled [scripts/notify_thread.py](scripts/notify_thread.py) when integrating with existing Codex queue/socket finalizers.
 - **Antigravity recipient**: native background `run_command` reactive wakeup / `schedule` when managed inside the same Antigravity turn, or external callback via `agent-bridge send --to antigravity:<conversation_id> --message-id <attempt_id> --message-file <path>` (routed through the Hub-managed `agent-bridge` sidecar).
 
 Keep one receipt per event. After an accepted or uncertain delivery, reconcile that receipt with the target before retrying. An outstanding event at a handoff belongs to the new owner only after the original route has been reconciled.
@@ -36,7 +36,7 @@ For a systemd user service, [record-systemd-exit.sh](scripts/record-systemd-exit
 
 ```ini
 [Service]
-ExecStopPost=-/absolute/path/record-systemd-exit.sh /run-output/attempt-01 /existing/python /skills/codex-session-messaging/scripts/notify_thread.py --socket /existing/control.sock --thread RECEIVING_THREAD_ID --message-file /run-output/attempt-01/message.txt --receipt /run-output/attempt-01/delivery.json
+ExecStopPost=-/absolute/path/record-systemd-exit.sh /run-output/attempt-01 /existing/python /absolute/path/experiment-wakeup/scripts/notify_thread.py --socket /existing/control.sock --thread RECEIVING_THREAD_ID --message-file /run-output/attempt-01/message.txt --receipt /run-output/attempt-01/delivery.json
 ```
 
 Prepare the authorized message in advance with the sending chat's identity and the path to `exit.status`. Substitute actual absolute paths and verify the receiving host. The leading `-` preserves the workload's service result if notification fails. Its journal and delivery receipt expose that failure. Replaying the same event uses the same message and receipt. Use a fresh attempt directory for a new invocation. Where host loss is in scope, use an external scheduler or reconcile retained job state when the host returns. An on-host hook executes only while its manager is available.

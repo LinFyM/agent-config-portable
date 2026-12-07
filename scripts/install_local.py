@@ -247,8 +247,28 @@ def sync_codex(
         codex_agents.symlink_to(canonical_agents)
 
     linked = []
+    pruned_retired = []
+    config_root_resolved = config_root.resolve()
     if not dry_run:
         codex_skills.mkdir(parents=True, exist_ok=True)
+
+    # Remove retired skill symlinks that previously pointed into config_root.
+    if codex_skills.is_dir():
+        for existing in sorted(codex_skills.iterdir()):
+            if existing.name.startswith(".") or existing.name in desired:
+                continue
+            if existing.is_symlink():
+                raw_target = os.readlink(existing)
+                try:
+                    resolved = Path(raw_target).resolve()
+                except OSError:
+                    resolved = Path(raw_target)
+                if str(resolved).startswith(str(config_root_resolved) + os.sep):
+                    backup.record(existing)
+                    if not dry_run:
+                        existing.unlink()
+                    pruned_retired.append(existing.name)
+
     for name, target_dir in sorted(desired.items()):
         dst = codex_skills / name
         if dst.is_symlink() and dst.resolve() == target_dir:
@@ -263,11 +283,36 @@ def sync_codex(
             dst.symlink_to(target_dir)
         linked.append(name)
 
+    # Skill-free compat shim for existing systemd/relay scripts still calling legacy notify_thread.py path.
+    # No SKILL.md is placed here so Codex does not load codex-session-messaging as a skill.
+    # Retirement event: remove once no active project var/runs/*/relay.sh references this legacy path.
+    notify_src = (config_root / "shared" / "skills" / "experiment-wakeup" / "scripts" / "notify_thread.py").resolve()
+    legacy_notify_dst = codex_skills / "codex-session-messaging" / "scripts" / "notify_thread.py"
+    compat_notify_installed = False
+    if notify_src.is_file():
+        if not (legacy_notify_dst.is_symlink() and legacy_notify_dst.resolve() == notify_src):
+            legacy_dir = codex_skills / "codex-session-messaging"
+            if legacy_dir.is_symlink():
+                backup.record(legacy_dir)
+                if not dry_run:
+                    legacy_dir.unlink()
+            elif not legacy_dir.exists():
+                backup.record(legacy_dir)
+            backup.record(legacy_notify_dst)
+            if not dry_run:
+                legacy_notify_dst.parent.mkdir(parents=True, exist_ok=True)
+                if legacy_notify_dst.is_symlink() or legacy_notify_dst.is_file():
+                    legacy_notify_dst.unlink()
+                legacy_notify_dst.symlink_to(notify_src)
+        compat_notify_installed = True
+
     return {
         "agents_md": str(codex_agents),
         "agents_target": str(canonical_agents),
         "skills_dir": str(codex_skills),
         "linked_skills_count": len(linked),
+        "pruned_retired_skills": pruned_retired,
+        "legacy_notify_compat": compat_notify_installed,
         "system_preserved": (codex_skills / ".system").exists(),
     }
 

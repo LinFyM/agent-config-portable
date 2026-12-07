@@ -34,9 +34,21 @@ agent-bridge inspect --target "antigravity:${bridge_recipient_id}" --message-id 
 
 For Codex, `--turns` sets the history window and `--full` includes message text in the output. A verification deadline can leave an accepted receipt awaiting evidence. A timeout during the original RPC can leave `delivery_unknown`; reusing the same ID checks the original session when its ID is known. For an ambiguous thread creation without a thread ID, reconcile with the app-server before making a new request. Legacy receipts that predate creation bindings can be used to locate the original thread.
 
-## Workspace awareness
+## Active project session roster & workspace awareness
 
-Run `agent-bridge peers --cwd . --timeout 1` from a checkout to look up recent and active Codex and Antigravity sessions for that repository. Read any discovery warnings as unknown endpoint status. `board show --cwd .` combines peer discovery with claims and recent notes. `--snapshot-only --brief` reads the local board and a fresh peer cache and prints a short notice when another session has relevant activity.
+Every Git repository (keyed by Git common-dir across all worktrees) shares a self-maintaining active session roster and activity board in `~/.local/state/agent-bridge/board.json`.
+
+```bash
+agent-bridge roster register --cwd . --role 'Lead' --purpose 'Research planning and review' --alias 'coordinator'
+agent-bridge roster show --cwd .
+agent-bridge roster find --cwd . --query 'brainstorm'
+agent-bridge roster prune --cwd .
+agent-bridge roster unregister --cwd . --reason 'completed'
+```
+
+`roster show`, `roster find`, `roster register`, `roster prune`, `board show`, and `board claim` automatically reconcile live Codex (`thread/list archived=false`) and Antigravity (`GetConversation`) state: confirmed archived or deleted sessions are moved to `retired` and their stale file claims are automatically released. If a runtime endpoint is unreachable, reconciliation fails open with a warning rather than deleting entries.
+
+Run `agent-bridge peers --cwd . --timeout 1` from a checkout to look up recent and active Codex and Antigravity sessions for that repository. Read any discovery warnings as unknown endpoint status. `board show --cwd .` combines reconciled project roster entries, peer discovery, claims, and recent notes. `--snapshot-only --brief` reads the local board and a fresh peer cache and prints a short metadata-only notice when another session has registered a role or relevant activity.
 
 ```bash
 agent-bridge board claim --cwd . --task 'Update the bridge documentation' --file README.md

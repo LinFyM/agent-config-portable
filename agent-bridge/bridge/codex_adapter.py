@@ -390,6 +390,60 @@ def list_threads(
     return {"agent": "codex", "daemonVersion": daemon.get("appServerVersion"), "sessions": threads}
 
 
+def list_active_threads(
+    socket_path: str | None = None,
+    page_size: int = 100,
+    max_pages: int = 10,
+) -> dict:
+    """Paginate all non-archived Codex threads for liveness/archival reconciliation."""
+    daemon = discover_codex_daemon(socket_path)
+    if not daemon.get("ok"):
+        raise RuntimeError(f"Codex daemon unavailable: {daemon}")
+    sessions: list[dict] = []
+    by_id: dict[str, dict] = {}
+    cursor: str | None = None
+    complete = False
+    with CodexRPCClient(daemon["socketPath"]) as client:
+        for _ in range(max(1, int(max_pages))):
+            params: dict = {
+                "limit": max(1, min(200, int(page_size))),
+                "archived": False,
+                "sortKey": "updated_at",
+                "sortDirection": "desc",
+                "useStateDbOnly": True,
+            }
+            if cursor:
+                params["cursor"] = cursor
+            res = client.rpc("thread/list", params)
+            for th in res.get("data", []):
+                tid = th.get("id")
+                if not tid or tid in by_id:
+                    continue
+                entry = {
+                    "address": f"codex:{tid}",
+                    "id": tid,
+                    "name": th.get("name") or "",
+                    "preview": (th.get("preview") or "")[:140],
+                    "cwd": th.get("cwd") or "",
+                    "status": th.get("status"),
+                    "updatedAt": th.get("updatedAt"),
+                }
+                sessions.append(entry)
+                by_id[tid] = entry
+            cursor = res.get("nextCursor")
+            if not cursor:
+                complete = True
+                break
+    return {
+        "agent": "codex",
+        "daemonVersion": daemon.get("appServerVersion"),
+        "sessions": sessions,
+        "by_id": by_id,
+        "ids": set(by_id.keys()),
+        "complete": complete,
+    }
+
+
 def inspect_thread(
     thread_id: str,
     turns_limit: int = 3,
