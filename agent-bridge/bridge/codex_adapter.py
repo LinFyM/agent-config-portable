@@ -449,24 +449,33 @@ def _fetch_turns_window(
     client: CodexRPCClient,
     thread_id: str,
     *,
-    turns_limit: int = 3,
-    offset: int = 0,
+    turns_limit: int = 4,
+    last_from: int = 1,
+    last_to: int | None = None,
     all_turns: bool = False,
     full: bool = False,
-) -> tuple[list[dict], bool]:
-    """Fetch turns via thread/turns/list (newest-first RPC), returning (chronological_slice, has_older)."""
+) -> tuple[list[tuple[int, dict]], bool]:
+    """Fetch 1-based reverse turn range [last_from, last_to] via thread/turns/list (newest-first).
+
+    Returns (chronological list of (from_latest, turn_dict), has_older).
+    """
     items_view = "full" if full else "summary"
-    eff_offset = max(0, int(offset))
-    if eff_offset == 0 and not all_turns and turns_limit > 0:
+    eff_from = max(1, int(last_from))
+    eff_to = int(last_to) if last_to is not None else (eff_from + int(turns_limit) - 1 if turns_limit > 0 else None)
+    if eff_to is not None and eff_to < eff_from:
+        eff_from, eff_to = eff_to, eff_from
+
+    if eff_from == 1 and not all_turns and eff_to is not None:
         res = client.rpc(
             "thread/turns/list",
-            {"threadId": thread_id, "limit": int(turns_limit), "itemsView": items_view},
+            {"threadId": thread_id, "limit": eff_to, "itemsView": items_view},
         )
         data = list(res.get("data", []))
         has_older = bool(res.get("nextCursor"))
-        return list(reversed(data)), has_older
+        numbered = [(idx + 1, t) for idx, t in enumerate(data)]
+        return list(reversed(numbered)), has_older
 
-    needed = None if (all_turns or turns_limit <= 0) else (eff_offset + int(turns_limit))
+    needed = None if (all_turns or eff_to is None) else eff_to
     collected: list[dict] = []
     cursor: str | None = None
     for _ in range(50):
@@ -483,13 +492,14 @@ def _fetch_turns_window(
         if needed is not None and len(collected) >= needed:
             break
 
-    if all_turns or turns_limit <= 0:
-        selected = collected[eff_offset:]
+    start_idx = eff_from - 1
+    if all_turns or eff_to is None:
+        sliced = [(start_idx + i + 1, t) for i, t in enumerate(collected[start_idx:])]
         has_older = bool(cursor)
     else:
-        selected = collected[eff_offset : eff_offset + int(turns_limit)]
-        has_older = len(collected) > (eff_offset + int(turns_limit)) or bool(cursor)
-    return list(reversed(selected)), has_older
+        sliced = [(start_idx + i + 1, t) for i, t in enumerate(collected[start_idx:eff_to])]
+        has_older = len(collected) > eff_to or bool(cursor)
+    return list(reversed(sliced)), has_older
 
 
 def inspect_thread(
@@ -499,30 +509,39 @@ def inspect_thread(
     socket_path: str | None = None,
     message_id: str | None = None,
     *,
-    offset: int = 0,
+    last_from: int = 1,
+    last_to: int | None = None,
     all_turns: bool = False,
     include_tools: bool = False,
 ) -> dict:
     thread_id = validate_session_id(thread_id)
     if message_id is not None:
         message_id = validate_message_id(message_id)
+    eff_from = max(1, int(last_from))
+    eff_to = int(last_to) if last_to is not None else (eff_from + int(turns_limit) - 1 if turns_limit > 0 else None)
+    if eff_to is not None and eff_to < eff_from:
+        eff_from, eff_to = eff_to, eff_from
     daemon = discover_codex_daemon(socket_path)
     if not daemon.get("ok"):
         raise RuntimeError(f"Codex daemon unavailable: {daemon}")
     with CodexRPCClient(daemon["socketPath"]) as client:
         thread = client.rpc("thread/read", {"threadId": thread_id, "includeTurns": False})["thread"]
-        turns, has_older = _fetch_turns_window(
+        numbered_turns, has_older = _fetch_turns_window(
             client,
             thread_id,
             turns_limit=turns_limit,
-            offset=offset,
+            last_from=eff_from,
+            last_to=eff_to,
             all_turns=all_turns,
             full=full or message_id is not None,
         )
     parsed_turns = []
-    for turn in turns:
+    raw_turns = []
+    for from_latest, turn in numbered_turns:
+        raw_turns.append(turn)
         entry = {
             "id": turn.get("id"),
+            "from_latest": from_latest,
             "status": turn.get("status"),
             "error": turn.get("error"),
         }
@@ -539,6 +558,7 @@ def inspect_thread(
                     msgs.append({"role": "tool", "type": kind, "summary": str(summary)[:300]})
             entry["messages"] = msgs
         parsed_turns.append(entry)
+    rev_range = [parsed_turns[-1]["from_latest"], parsed_turns[0]["from_latest"]] if parsed_turns else None
     result = {
         "address": f"codex:{thread_id}",
         "id": thread.get("id"),
@@ -549,15 +569,16 @@ def inspect_thread(
         "history": build_history_pagination(
             f"codex:{thread_id}",
             returned_turns=len(parsed_turns),
-            offset=offset,
-            turns_limit=turns_limit,
-            all_turns=all_turns,
+            last_from=eff_from,
+            last_to=eff_to,
+            all_turns=all_turns or eff_to is None,
             has_older=has_older,
+            from_latest_range=rev_range,
             source_path=thread.get("path") or None,
         ),
     }
     if message_id is not None:
-        result["message_evidence"], _ = _message_evidence(turns, message_id)
+        result["message_evidence"], _ = _message_evidence(raw_turns, message_id)
     return result
 
 

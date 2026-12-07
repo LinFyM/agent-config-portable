@@ -231,13 +231,15 @@ class TestCleanInspectAndOpenCode(unittest.TestCase):
 
         fake_conv = {"id": conv_id, "annotations": {"title": "Test"}, "metadata": {}, "state": {"runState": "RUN_STATE_IDLE"}}
         with mock.patch.object(agy, "_ls_post", return_value=fake_conv):
-            # Default: latest 4 clean turns (turns 3, 4, 5, and turn 6 agent_message)
+            # Default: latest 4 clean turns (from_latest 4..1, turn_index 3..6)
             res = agy.direct_inspect_conversation(conv_id, full=True)
             self.assertEqual(res["history"]["total_turns"], 7)
             self.assertEqual(res["history"]["returned_turns"], 4)
+            self.assertEqual(res["history"]["from_latest_range"], [1, 4])
+            self.assertEqual([t["from_latest"] for t in res["turns"]], [4, 3, 2, 1])
             self.assertTrue(res["history"]["has_older"])
             self.assertEqual(res["history"]["older_turns_count"], 3)
-            self.assertIn("--offset 4", res["history"]["read_older_command"])
+            self.assertIn("--range 5:7", res["history"]["read_older_command"])
             self.assertIn("--all", res["history"]["read_all_command"])
 
             dump = json.dumps(res["turns"], ensure_ascii=False)
@@ -250,12 +252,30 @@ class TestCleanInspectAndOpenCode(unittest.TestCase):
             self.assertEqual(res["turns"][-1]["messages"][0]["role"], "agent_message")
             self.assertIn("Peer ping", res["turns"][-1]["messages"][0]["text"])
 
-            # Paginate backwards with offset=4 -> gets turns 0, 1, 2 cleanly!
-            older = agy.direct_inspect_conversation(conv_id, turns_limit=4, offset=4, full=True)
+            # Direct reverse range 5..7 (and reversed 7..5) -> gets turns 0, 1, 2 cleanly!
+            older = agy.direct_inspect_conversation(conv_id, last_from=5, last_to=7, full=True)
             self.assertEqual([t["turn_index"] for t in older["turns"]], [0, 1, 2])
+            self.assertEqual([t["from_latest"] for t in older["turns"]], [7, 6, 5])
             self.assertFalse(older["history"]["has_older"])
             self.assertIsNone(older["history"]["read_older_command"])
             self.assertEqual(older["turns"][0]["messages"][0]["text"], "Question 0")
+
+            # Reversed order (last_from=7, last_to=5) and single turn (last_from=6, last_to=6)
+            rev = agy.direct_inspect_conversation(conv_id, last_from=7, last_to=5, full=True)
+            self.assertEqual([t["turn_index"] for t in rev["turns"]], [0, 1, 2])
+            single = agy.direct_inspect_conversation(conv_id, last_from=6, last_to=6, full=True)
+            self.assertEqual([t["turn_index"] for t in single["turns"]], [1])
+            self.assertEqual([t["from_latest"] for t in single["turns"]], [6])
+
+        # Verify parse_reverse_range parser edge cases
+        self.assertEqual(protocol.parse_reverse_range("5:12"), (5, 12))
+        self.assertEqual(protocol.parse_reverse_range("12:5"), (5, 12))
+        self.assertEqual(protocol.parse_reverse_range("5-12"), (5, 12))
+        self.assertEqual(protocol.parse_reverse_range("7"), (7, 7))
+        with self.assertRaises(ValueError):
+            protocol.parse_reverse_range("0:4")
+        with self.assertRaises(ValueError):
+            protocol.parse_reverse_range("abc")
 
     def test_opencode_list_inspect_peers_roster_and_send(self):
         # 1. Health & List
@@ -269,21 +289,23 @@ class TestCleanInspectAndOpenCode(unittest.TestCase):
         self.assertEqual(listed["sessions"][1]["status"], "active")
         self.assertEqual(listed["sessions"][0]["status"], "idle")
 
-        # 2. Clean untruncated paginated inspect
+        # 2. Clean untruncated reverse-range inspect
         insp = opencode.inspect_session("ses_active01", full=True)
         self.assertEqual(insp["history"]["total_turns"], 6)
         self.assertEqual(insp["history"]["returned_turns"], 4)
+        self.assertEqual(insp["history"]["from_latest_range"], [1, 4])
         self.assertTrue(insp["history"]["has_older"])
         self.assertEqual(insp["history"]["older_turns_count"], 2)
-        self.assertIn("--offset 4", insp["history"]["read_older_command"])
+        self.assertIn("--range 5:6", insp["history"]["read_older_command"])
         last_reply = insp["turns"][-1]["messages"][-1]["text"]
         self.assertTrue(last_reply.endswith("END_MARKER"))
         self.assertGreater(len(last_reply), 3500)
         self.assertNotIn("INTERNAL_THINKING", json.dumps(insp["turns"]))
 
-        # Older window via offset=4
-        older = opencode.inspect_session("ses_active01", turns_limit=4, offset=4, full=True)
+        # Older window via reverse range 5..6 (and clamping when 5..12 > 6)
+        older = opencode.inspect_session("ses_active01", last_from=5, last_to=12, full=True)
         self.assertEqual([t["turn_index"] for t in older["turns"]], [0, 1])
+        self.assertEqual([t["from_latest"] for t in older["turns"]], [6, 5])
         self.assertFalse(older["history"]["has_older"])
 
         # 3. Peers discovery across repo & sibling worktree

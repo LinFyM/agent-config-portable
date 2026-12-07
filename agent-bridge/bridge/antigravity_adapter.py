@@ -168,7 +168,8 @@ def _read_transcript_turns(
     conversation_id: str,
     *,
     turns_limit: int = 4,
-    offset: int = 0,
+    last_from: int = 1,
+    last_to: int | None = None,
     all_turns: bool = False,
     full: bool = False,
     include_tools: bool = False,
@@ -263,12 +264,15 @@ def _read_transcript_turns(
                 )
 
     total = len(turns)
-    eff_offset = max(0, int(offset))
-    if all_turns or turns_limit <= 0:
+    eff_from = max(1, int(last_from))
+    eff_to = int(last_to) if last_to is not None else (eff_from + int(turns_limit) - 1 if turns_limit > 0 else None)
+    if eff_to is not None and eff_to < eff_from:
+        eff_from, eff_to = eff_to, eff_from
+    if all_turns or eff_to is None:
         start, end = 0, total
     else:
-        end = max(0, total - eff_offset)
-        start = max(0, end - int(turns_limit))
+        end = max(0, total - (eff_from - 1))
+        start = max(0, total - eff_to)
     selected = turns[start:end]
     has_older = start > 0
 
@@ -276,6 +280,7 @@ def _read_transcript_turns(
     for t in selected:
         item = {
             "turn_index": t["turn_index"],
+            "from_latest": total - t["turn_index"],
             "created_at": t["created_at"],
             "message_count": len(t["messages"]),
             "roles": [m["role"] for m in t["messages"]],
@@ -285,14 +290,16 @@ def _read_transcript_turns(
         output_turns.append(item)
 
     idx_range = [selected[0]["turn_index"], selected[-1]["turn_index"]] if selected else None
+    rev_range = [output_turns[-1]["from_latest"], output_turns[0]["from_latest"]] if output_turns else None
     history = build_history_pagination(
         f"antigravity:{conversation_id}",
         returned_turns=len(output_turns),
-        offset=eff_offset,
-        turns_limit=turns_limit,
-        all_turns=all_turns,
+        last_from=eff_from,
+        last_to=eff_to,
+        all_turns=all_turns or eff_to is None,
         has_older=has_older,
         total_turns=total,
+        from_latest_range=rev_range,
         turn_index_range=idx_range,
         source_path=transcript_str,
     )
@@ -372,7 +379,8 @@ def direct_inspect_conversation(
     full: bool = False,
     message_id: str | None = None,
     *,
-    offset: int = 0,
+    last_from: int = 1,
+    last_to: int | None = None,
     all_turns: bool = False,
     include_tools: bool = False,
 ) -> dict:
@@ -381,7 +389,8 @@ def direct_inspect_conversation(
     turns, history = _read_transcript_turns(
         conv_id,
         turns_limit=turns_limit,
-        offset=offset,
+        last_from=last_from,
+        last_to=last_to,
         all_turns=all_turns,
         full=full,
         include_tools=include_tools,
@@ -721,7 +730,8 @@ def inspect_conversation(
     message_id: str | None = None,
     socket_path: Path | None = None,
     *,
-    offset: int = 0,
+    last_from: int = 1,
+    last_to: int | None = None,
     all_turns: bool = False,
     include_tools: bool = False,
 ) -> dict:
@@ -731,7 +741,8 @@ def inspect_conversation(
             turns_limit,
             full,
             message_id=message_id,
-            offset=offset,
+            last_from=last_from,
+            last_to=last_to,
             all_turns=all_turns,
             include_tools=include_tools,
         )
@@ -742,7 +753,8 @@ def inspect_conversation(
             "turns_limit": turns_limit,
             "full": full,
             "message_id": message_id,
-            "offset": offset,
+            "last_from": last_from,
+            "last_to": last_to,
             "all_turns": all_turns,
             "include_tools": include_tools,
         },

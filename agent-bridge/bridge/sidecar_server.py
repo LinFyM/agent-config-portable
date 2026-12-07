@@ -84,12 +84,14 @@ def dispatch_request(req: dict, peer_pid: int) -> dict:
         message_id = params.get("message_id")
         if message_id:
             message_id = validate_message_id(str(message_id))
+        raw_last_to = params.get("last_to")
         return agy.direct_inspect_conversation(
             conversation_id=conv_id,
             turns_limit=max(0, min(10000, int(params.get("turns_limit", 4)))),
             full=bool(params.get("full", False)),
             message_id=message_id,
-            offset=max(0, int(params.get("offset", 0))),
+            last_from=max(1, int(params.get("last_from", 1))),
+            last_to=max(1, int(raw_last_to)) if raw_last_to is not None else None,
             all_turns=bool(params.get("all_turns", False)),
             include_tools=bool(params.get("include_tools", False)),
         )

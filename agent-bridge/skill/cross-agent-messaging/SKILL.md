@@ -31,7 +31,7 @@ When taking over an ongoing project role (or succeeding an archived/replaced ses
 
 1. **Read repository authority first**: Read `AGENTS.md`, current ledgers/plans/findings (`progress.md`, `task_plan.md`, `findings.md`, active design contracts), recent Git log, and live working tree state.
 2. **Inspect roster & board**: Run `agent-bridge roster show --cwd .` and `agent-bridge board show --cwd .` (including `recent_retired` to locate an archived predecessor's address, plus active peer roles and file claims).
-3. **Thoroughly read the predecessor session's conversation history**: Run `agent-bridge inspect --target <predecessor_addr> --full --turns 8` and paginate backwards using `history.read_older_command` (`--turns N --offset M`) or `--all` until all active decisions, nuances, blockers, and latest owner instructions are understood.
+3. **Thoroughly read the predecessor session's conversation history**: Run `agent-bridge inspect --target <predecessor_addr> --full --range 1:8` and expand backwards with `--range X:Y` (e.g. `history.read_older_command`, `--range 9:16`) or `--all` until all active decisions, nuances, blockers, and latest owner instructions are understood.
 4. **Reconcile live state & register**: Verify live jobs/worktrees/checkpoints on disk, then register your role via `agent-bridge roster register --cwd . --role ... --purpose ... [--replaces <predecessor_addr>]`. Only after completing steps 1–4 should you consider takeover finished and begin execution or dispatching.
 
 ## Active Project Session Roster (Self-Maintaining)
@@ -67,21 +67,22 @@ agent-bridge roster unregister --cwd . --reason 'completed'
 agent-bridge roster prune --cwd .
 ```
 
-## Reading Peer Session History (Clean, Complete & Paginated)
+## Reading Peer Session History (Clean, Complete & Reverse-Range)
 
 `agent-bridge inspect --target <addr> --full` works uniformly across `codex:<id>`, `antigravity:<id>`, and `opencode:<id>` (including archived sessions):
 
-- **Default window**: Returns the latest **4** complete conversational turns (each turn contains the input prompt plus full assistant reply, with tool outputs and internal thinking filtered out, and **no 2,000-character truncation** — Antigravity automatically resolves truncated lines from `transcript_full.jsonl`).
-- **Reading earlier history**: Every `inspect` response includes a `history` block (`total_turns`, `returned_turns`, `offset_from_latest`, `has_older`, `older_turns_count`, `read_older_command`, `read_all_command`, `source_path`). Whenever `has_older` is `true` and you need earlier context, run `history.read_older_command` (e.g. `--turns 8 --offset 4`) or pass `--all` to retrieve the entire conversation cleanly. Pass `--include-tools` only if you specifically need tool call names or outputs.
+- **Default window (`1:4`)**: Returns the latest **4** complete conversational turns (1 = latest turn; consecutive user/agent inputs before a reply are merged into one turn; tool outputs and internal thinking are filtered out; **no 2,000-character truncation** — Antigravity resolves truncated lines from `transcript_full.jsonl`).
+- **Direct reverse-range selection (`--range X:Y`)**: Read any inclusive 1-based reverse turn window from the end (`--range 5:12` or `--range 12:5` both read 倒数第 5 轮到倒数第 12 轮; `--range 7` reads only 倒数第 7 轮; `--turns N` is shorthand for `--range 1:N`; `--all` reads every turn). Every `inspect` response tags each turn with `from_latest` and includes a `history` block (`from_latest_range`, `total_turns`, `has_older`, `read_older_command`, `read_all_command`, `source_path`). Pass `--include-tools` only when tool call names or outputs are needed.
 
 ```bash
-# Read the latest 4 complete, clean turns from any runtime
+# Read the latest 4 complete, clean turns (reverse range 1:4) from any runtime
 agent-bridge inspect --target codex:<uuid> --full
 agent-bridge inspect --target antigravity:<uuid> --full
 agent-bridge inspect --target opencode:<session_id> --full
 
-# Paginate backwards into older turns (skip newest 4, read previous 8) or read all turns
-agent-bridge inspect --target antigravity:<uuid> --full --turns 8 --offset 4
+# Read any specific reverse range (e.g., 5th-to-latest through 12th-to-latest) or all turns
+agent-bridge inspect --target antigravity:<uuid> --full --range 5:12
+agent-bridge inspect --target codex:<uuid> --full --range 7
 agent-bridge inspect --target opencode:<session_id> --full --all
 
 # Check delivery evidence for a specific message ID (all 3 runtimes)

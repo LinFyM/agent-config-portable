@@ -126,29 +126,51 @@ def parse_address(address: str, *, allow_readonly: bool = False) -> tuple[str, s
     return agent, validate_session_id(session_id)
 
 
+def parse_reverse_range(spec: str) -> tuple[int, int]:
+    """Parse 1-based reverse turn range 'X:Y' (or 'X-Y' or single 'X'), normalizing to (lo, hi) with 1 <= lo <= hi."""
+    raw = (spec or "").strip()
+    m = re.match(r"^(\d+)\s*[:\-]\s*(\d+)$", raw)
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+    elif re.match(r"^\d+$", raw):
+        a = b = int(raw)
+    else:
+        raise ValueError(f"Invalid --range {spec!r}; expected 1-based reverse turn range X:Y (e.g. 1:4 or 5:12)")
+    if a < 1 or b < 1:
+        raise ValueError(f"Invalid --range {spec!r}; reverse turn indices must be >= 1 (1 = latest turn)")
+    return (a, b) if a <= b else (b, a)
+
+
 def build_history_pagination(
     address: str,
     *,
     returned_turns: int,
-    offset: int,
-    turns_limit: int,
+    last_from: int,
+    last_to: int | None,
     all_turns: bool,
     has_older: bool,
     total_turns: int | None = None,
+    from_latest_range: list[int] | None = None,
     turn_index_range: list[int] | None = None,
     source_path: str | None = None,
 ) -> dict:
-    """Build uniform history pagination metadata and exact follow-up commands for models."""
-    eff_offset = max(0, int(offset))
-    next_offset = eff_offset + returned_turns
-    next_batch = max(turns_limit if turns_limit > 0 else 8, 8)
+    """Build uniform reverse-range history metadata and exact follow-up commands for models."""
+    eff_from = max(1, int(last_from))
+    eff_to = int(last_to) if (last_to is not None and int(last_to) >= eff_from) else None
+    window = (eff_to - eff_from + 1) if eff_to is not None else max(returned_turns, 4)
+    next_from = (from_latest_range[1] + 1) if from_latest_range else (eff_from + returned_turns)
+    next_batch = max(window, 8)
+    next_to = next_from + next_batch - 1
+    if total_turns is not None and total_turns >= next_from:
+        next_to = min(next_to, total_turns)
     info: dict = {
         "returned_turns": returned_turns,
-        "offset_from_latest": eff_offset,
+        "requested_from_latest": None if all_turns else [eff_from, eff_to],
+        "from_latest_range": from_latest_range,
         "has_older": bool(has_older),
         "all_returned": bool(all_turns or not has_older),
         "read_older_command": (
-            f"agent-bridge inspect --target {address} --full --turns {next_batch} --offset {next_offset}"
+            f"agent-bridge inspect --target {address} --full --range {next_from}:{next_to}"
             if has_older
             else None
         ),
@@ -160,7 +182,8 @@ def build_history_pagination(
     }
     if total_turns is not None:
         info["total_turns"] = total_turns
-        info["older_turns_count"] = max(0, total_turns - next_offset)
+        max_seen = from_latest_range[1] if from_latest_range else (eff_from - 1 + returned_turns)
+        info["older_turns_count"] = max(0, total_turns - max_seen) if has_older else 0
     if turn_index_range is not None:
         info["turn_index_range"] = turn_index_range
     if source_path:

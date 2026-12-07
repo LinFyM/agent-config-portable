@@ -12,7 +12,7 @@ from . import board
 from . import codex_adapter as codex
 from . import opencode_adapter as opencode
 from . import roster
-from .protocol import PROTOCOL_VERSION, detect_sender, format_agent_message, parse_address
+from .protocol import PROTOCOL_VERSION, detect_sender, format_agent_message, parse_address, parse_reverse_range
 
 
 def _read_message(args: argparse.Namespace) -> str:
@@ -85,35 +85,49 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 def cmd_inspect(args: argparse.Namespace) -> int:
     agent, session_id = parse_address(args.target, allow_readonly=True)
+    if args.range is not None and args.turns is not None:
+        raise ValueError("Use either --range X:Y or --turns N, not both")
+    if args.range is not None:
+        last_from, last_to = parse_reverse_range(args.range)
+        turns_limit = last_to - last_from + 1
+    else:
+        turns_limit = 4 if args.turns is None else int(args.turns)
+        last_from = 1
+        last_to = turns_limit if turns_limit > 0 else None
+    all_turns = bool(args.all or (args.range is None and turns_limit <= 0))
+
     if agent == "codex":
         res = codex.inspect_thread(
             session_id,
-            turns_limit=args.turns,
+            turns_limit=turns_limit,
             full=args.full,
             socket_path=args.codex_socket,
             message_id=args.message_id,
-            offset=args.offset,
-            all_turns=args.all,
+            last_from=last_from,
+            last_to=last_to,
+            all_turns=all_turns,
             include_tools=args.include_tools,
         )
     elif agent == "antigravity":
         res = agy.inspect_conversation(
             session_id,
-            turns_limit=args.turns,
+            turns_limit=turns_limit,
             full=args.full,
             message_id=args.message_id,
             socket_path=Path(args.antigravity_socket) if args.antigravity_socket else None,
-            offset=args.offset,
-            all_turns=args.all,
+            last_from=last_from,
+            last_to=last_to,
+            all_turns=all_turns,
             include_tools=args.include_tools,
         )
     else:
         res = opencode.inspect_session(
             session_id,
-            turns_limit=args.turns,
+            turns_limit=turns_limit,
             full=args.full,
-            offset=args.offset,
-            all_turns=args.all,
+            last_from=last_from,
+            last_to=last_to,
+            all_turns=all_turns,
             include_tools=args.include_tools,
             message_id=args.message_id,
         )
@@ -437,8 +451,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("inspect", help="Inspect a target session's status and clean conversation history")
     sp.add_argument("--target", required=True, help="Target address: codex:<id>, antigravity:<id>, or opencode:<id>")
-    sp.add_argument("--turns", type=int, default=4, help="Number of recent conversational turns to return (default: 4; 0 = all)")
-    sp.add_argument("--offset", type=int, default=0, help="Skip N newest turns to paginate backwards into older history")
+    sp.add_argument("--range", help="1-based reverse turn range X:Y (1=latest, e.g. 1:4, 5:12, or 12:5; single X reads turn X)")
+    sp.add_argument("--turns", type=int, default=None, help="Shorthand for --range 1:N (default: 1:4; 0 = all)")
     sp.add_argument("--all", action="store_true", help="Return all conversational turns from start to latest")
     sp.add_argument("--full", action="store_true", help="Include complete untruncated user/assistant message text")
     sp.add_argument("--include-tools", action="store_true", help="Also include tool call names/outputs (default: clean conversation only)")
