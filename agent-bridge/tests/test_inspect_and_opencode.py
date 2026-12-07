@@ -356,6 +356,44 @@ conn.close()
             rep = opencode.send_message("ses_active01", formatted, mid, sender, verify_seconds=1.0)
         self.assertTrue(rep["idempotent_replay"])
 
+    def test_consecutive_inputs_before_single_reply_merge_into_one_turn(self):
+        # 1. Antigravity: 3 consecutive user inputs + 1 combined assistant reply -> 1 single turn
+        conv_id = "conv-multi-in"
+        logs_dir = self.appdata / "brain" / conv_id / ".system_generated" / "logs"
+        logs_dir.mkdir(parents=True)
+        lines = [
+            json.dumps({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_REQUEST>\nPart A\n</USER_REQUEST>"}),
+            json.dumps({"step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_REQUEST>\nPart B\n</USER_REQUEST>"}),
+            json.dumps({"step_index": 2, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_REQUEST>\nPart C\n</USER_REQUEST>"}),
+            json.dumps({"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Combined reply for A+B+C"}),
+            json.dumps({"step_index": 4, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_REQUEST>\nNext question\n</USER_REQUEST>"}),
+            json.dumps({"step_index": 5, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Next answer"}),
+        ]
+        (logs_dir / "transcript.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        fake_conv = {"id": conv_id, "annotations": {"title": "Multi"}, "metadata": {}, "state": {"runState": "RUN_STATE_IDLE"}}
+        with mock.patch.object(agy, "_ls_post", return_value=fake_conv):
+            res = agy.direct_inspect_conversation(conv_id, full=True)
+        self.assertEqual(res["history"]["total_turns"], 2)
+        self.assertEqual([m["role"] for m in res["turns"][0]["messages"]], ["user", "user", "user", "assistant"])
+        self.assertEqual([m["role"] for m in res["turns"][1]["messages"]], ["user", "assistant"])
+
+        # 2. OpenCode: 2 consecutive user messages + 1 combined assistant reply -> 1 single turn
+        conn = sqlite3.connect(str(self.db_path))
+        conn.execute(
+            "INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("ses_multi01", "p1", "multi", str(self.repo), "Multi In", "build", "{}", 1000, 2000, 1500, 2000, None),
+        )
+        conn.execute("INSERT INTO session_message VALUES (?,?,?,?,?,?,?)", ("mu1", "ses_multi01", "user", 1, 1000, 1000, json.dumps({"text": "First burst"})))
+        conn.execute("INSERT INTO session_message VALUES (?,?,?,?,?,?,?)", ("mu2", "ses_multi01", "user", 2, 1001, 1001, json.dumps({"text": "Second burst"})))
+        conn.execute("INSERT INTO session_message VALUES (?,?,?,?,?,?,?)", ("ma1", "ses_multi01", "assistant", 3, 1002, 1002, json.dumps({"agent": "build"})))
+        conn.execute("INSERT INTO session_part VALUES (?,?,?,?,?,?,?,?)", ("ma1", "ses_multi01", 0, "text", None, 1002, 1002, json.dumps({"type": "text", "text": "Combined OpenCode reply"})))
+        conn.commit()
+        conn.close()
+
+        oc_res = opencode.inspect_session("ses_multi01", full=True)
+        self.assertEqual(oc_res["history"]["total_turns"], 1)
+        self.assertEqual([m["role"] for m in oc_res["turns"][0]["messages"]], ["user", "user", "assistant"])
+
 
 if __name__ == "__main__":
     unittest.main()

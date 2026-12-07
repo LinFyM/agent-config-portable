@@ -197,6 +197,12 @@ def _read_transcript_turns(
         turns.append(t)
         return t
 
+    def _turn_for_input(created_at: str | None) -> dict:
+        # Merge consecutive user/agent inputs sent before any assistant reply into the same turn.
+        if turns and not any(m.get("role") == "assistant" for m in turns[-1]["messages"]):
+            return turns[-1]
+        return _start_turn(created_at)
+
     for entry in entries:
         obj = full_overrides.get(entry["line"], entry["obj"])
         source = str(obj.get("source") or "").upper()
@@ -209,7 +215,7 @@ def _read_transcript_turns(
             clean = _clean_user_input(raw_text)
             if not clean:
                 continue
-            cur = _start_turn(created_at)
+            cur = _turn_for_input(created_at)
             cur["messages"].append(
                 {"role": "user", "step_index": step_index, "created_at": created_at, "text": clean}
             )
@@ -218,7 +224,7 @@ def _read_transcript_turns(
         if stype == "SYSTEM_MESSAGE":
             agent_msg = _extract_agent_system_message(raw_text)
             if agent_msg is not None:
-                cur = _start_turn(created_at)
+                cur = _turn_for_input(created_at)
                 cur["messages"].append(
                     {"role": "agent_message", "step_index": step_index, "created_at": created_at, "text": agent_msg}
                 )

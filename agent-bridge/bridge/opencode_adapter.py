@@ -372,6 +372,12 @@ def inspect_session(
         turns.append(t)
         return t
 
+    def _turn_for_input(created_at: str | None) -> dict:
+        # Merge consecutive user messages sent before an assistant reply into the same turn.
+        if turns and not any(m.get("role") == "assistant" for m in turns[-1]["messages"]):
+            return turns[-1]
+        return _start_turn(created_at)
+
     for m in msg_rows:
         mtype = str(m["type"])
         mid = str(m["id"])
@@ -386,7 +392,7 @@ def inspect_session(
             txt = str(txt).strip()
             if not txt:
                 continue
-            cur = _start_turn(created_at)
+            cur = _turn_for_input(created_at)
             cur["messages"].append(
                 {"role": "user", "message_id": mid, "seq": m["seq"], "created_at": created_at, "text": txt}
             )
