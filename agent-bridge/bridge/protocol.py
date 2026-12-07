@@ -135,7 +135,7 @@ def parse_reverse_range(spec: str) -> tuple[int, int]:
     elif re.match(r"^\d+$", raw):
         a = b = int(raw)
     else:
-        raise ValueError(f"Invalid --range {spec!r}; expected 1-based reverse turn range X:Y (e.g. 1:4 or 5:12)")
+        raise ValueError(f"Invalid --range {spec!r}; expected 1-based reverse turn range X:Y (e.g. 1:3 or 4:10)")
     if a < 1 or b < 1:
         raise ValueError(f"Invalid --range {spec!r}; reverse turn indices must be >= 1 (1 = latest turn)")
     return (a, b) if a <= b else (b, a)

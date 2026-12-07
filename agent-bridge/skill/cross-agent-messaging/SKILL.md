@@ -71,17 +71,17 @@ agent-bridge roster prune --cwd .
 
 `agent-bridge inspect --target <addr> --full` works uniformly across `codex:<id>`, `antigravity:<id>`, and `opencode:<id>` (including archived sessions):
 
-- **Default window (`1:4`)**: Returns the latest **4** complete conversational turns (1 = latest turn; consecutive user/agent inputs before a reply are merged into one turn; tool outputs and internal thinking are filtered out; **no 2,000-character truncation** — Antigravity resolves truncated lines from `transcript_full.jsonl`).
-- **Direct reverse-range selection (`--range X:Y`)**: Read any inclusive 1-based reverse turn window from the end (`--range 5:12` or `--range 12:5` both read 倒数第 5 轮到倒数第 12 轮; `--range 7` reads only 倒数第 7 轮; `--turns N` is shorthand for `--range 1:N`; `--all` reads every turn). Every `inspect` response tags each turn with `from_latest` and includes a `history` block (`from_latest_range`, `total_turns`, `has_older`, `read_older_command`, `read_all_command`, `source_path`). Pass `--include-tools` only when tool call names or outputs are needed.
+- **Default window (`1:3`)**: Returns the latest **3** complete conversational turns (1 = latest turn; consecutive user/agent inputs before a reply are merged into one turn; tool outputs and internal thinking are filtered out; **no 2,000-character truncation** — Antigravity resolves truncated lines from `transcript_full.jsonl`).
+- **Direct reverse-range selection (`--range X:Y`)**: Read any inclusive 1-based reverse turn window from the end (`--range 4:10` or `--range 10:4` both read 倒数第 4 轮到倒数第 10 轮; `--range 7` reads only 倒数第 7 轮; `--turns N` is shorthand for `--range 1:N`; `--all` reads every turn). Every `inspect` response tags each turn with `from_latest` and includes a `history` block (`from_latest_range`, `total_turns`, `has_older`, `read_older_command`, `read_all_command`, `source_path`). Pass `--include-tools` only when tool call names or outputs are needed.
 
 ```bash
-# Read the latest 4 complete, clean turns (reverse range 1:4) from any runtime
+# Read the latest 3 complete, clean turns (reverse range 1:3) from any runtime
 agent-bridge inspect --target codex:<uuid> --full
 agent-bridge inspect --target antigravity:<uuid> --full
 agent-bridge inspect --target opencode:<session_id> --full
 
-# Read any specific reverse range (e.g., 5th-to-latest through 12th-to-latest) or all turns
-agent-bridge inspect --target antigravity:<uuid> --full --range 5:12
+# Read any specific reverse range (e.g., 4th-to-latest through 10th-to-latest) or all turns
+agent-bridge inspect --target antigravity:<uuid> --full --range 4:10
 agent-bridge inspect --target codex:<uuid> --full --range 7
 agent-bridge inspect --target opencode:<session_id> --full --all
 

@@ -167,7 +167,7 @@ def _extract_agent_system_message(text: str) -> str | None:
 def _read_transcript_turns(
     conversation_id: str,
     *,
-    turns_limit: int = 4,
+    turns_limit: int = 3,
     last_from: int = 1,
     last_to: int | None = None,
     all_turns: bool = False,
@@ -375,7 +375,7 @@ def direct_list_conversations(
 
 def direct_inspect_conversation(
     conversation_id: str,
-    turns_limit: int = 4,
+    turns_limit: int = 3,
     full: bool = False,
     message_id: str | None = None,
     *,
@@ -725,7 +725,7 @@ def list_conversations(
 
 def inspect_conversation(
     conversation_id: str,
-    turns_limit: int = 4,
+    turns_limit: int = 3,
     full: bool = False,
     message_id: str | None = None,
     socket_path: Path | None = None,

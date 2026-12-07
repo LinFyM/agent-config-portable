@@ -449,7 +449,7 @@ def _fetch_turns_window(
     client: CodexRPCClient,
     thread_id: str,
     *,
-    turns_limit: int = 4,
+    turns_limit: int = 3,
     last_from: int = 1,
     last_to: int | None = None,
     all_turns: bool = False,
@@ -504,7 +504,7 @@ def _fetch_turns_window(
 
 def inspect_thread(
     thread_id: str,
-    turns_limit: int = 4,
+    turns_limit: int = 3,
     full: bool = False,
     socket_path: str | None = None,
     message_id: str | None = None,

@@ -87,7 +87,7 @@ def dispatch_request(req: dict, peer_pid: int) -> dict:
         raw_last_to = params.get("last_to")
         return agy.direct_inspect_conversation(
             conversation_id=conv_id,
-            turns_limit=max(0, min(10000, int(params.get("turns_limit", 4)))),
+            turns_limit=max(0, min(10000, int(params.get("turns_limit", 3)))),
             full=bool(params.get("full", False)),
             message_id=message_id,
             last_from=max(1, int(params.get("last_from", 1))),

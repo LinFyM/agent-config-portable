@@ -28,11 +28,11 @@ Local bidirectional messaging, clean history reading, and workspace-awareness br
 
 ## Checking a delivery & reading peer session history
 
-Keep the original message ID with its receipt. Inspection checks evidence from the recipient without starting a turn, and `--full` returns clean, untruncated conversational turns (defaulting to reverse range `1:4`, with tool logs and internal thinking filtered out and consecutive pre-reply inputs merged into one turn) plus a `history` block (`from_latest_range`, `read_older_command`, `read_all_command`) for reading any earlier reverse range `--range X:Y`:
+Keep the original message ID with its receipt. Inspection checks evidence from the recipient without starting a turn, and `--full` returns clean, untruncated conversational turns (defaulting to reverse range `1:3`, with tool logs and internal thinking filtered out and consecutive pre-reply inputs merged into one turn) plus a `history` block (`from_latest_range`, `read_older_command`, `read_all_command`) for reading any earlier reverse range `--range X:Y`:
 
 ```bash
 agent-bridge inspect --target "codex:${bridge_recipient_id}" --full
-agent-bridge inspect --target "antigravity:${bridge_recipient_id}" --full --range 5:12
+agent-bridge inspect --target "antigravity:${bridge_recipient_id}" --full --range 4:10
 agent-bridge inspect --target "opencode:${bridge_recipient_id}" --full --all
 agent-bridge inspect --target "codex:${bridge_recipient_id}" --message-id "$bridge_message_id"
 ```

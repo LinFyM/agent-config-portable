@@ -231,15 +231,15 @@ class TestCleanInspectAndOpenCode(unittest.TestCase):
 
         fake_conv = {"id": conv_id, "annotations": {"title": "Test"}, "metadata": {}, "state": {"runState": "RUN_STATE_IDLE"}}
         with mock.patch.object(agy, "_ls_post", return_value=fake_conv):
-            # Default: latest 4 clean turns (from_latest 4..1, turn_index 3..6)
+            # Default: latest 3 clean turns (from_latest 3..1, turn_index 4..6)
             res = agy.direct_inspect_conversation(conv_id, full=True)
             self.assertEqual(res["history"]["total_turns"], 7)
-            self.assertEqual(res["history"]["returned_turns"], 4)
-            self.assertEqual(res["history"]["from_latest_range"], [1, 4])
-            self.assertEqual([t["from_latest"] for t in res["turns"]], [4, 3, 2, 1])
+            self.assertEqual(res["history"]["returned_turns"], 3)
+            self.assertEqual(res["history"]["from_latest_range"], [1, 3])
+            self.assertEqual([t["from_latest"] for t in res["turns"]], [3, 2, 1])
             self.assertTrue(res["history"]["has_older"])
-            self.assertEqual(res["history"]["older_turns_count"], 3)
-            self.assertIn("--range 5:7", res["history"]["read_older_command"])
+            self.assertEqual(res["history"]["older_turns_count"], 4)
+            self.assertIn("--range 4:7", res["history"]["read_older_command"])
             self.assertIn("--all", res["history"]["read_all_command"])
 
             dump = json.dumps(res["turns"], ensure_ascii=False)
@@ -292,11 +292,11 @@ class TestCleanInspectAndOpenCode(unittest.TestCase):
         # 2. Clean untruncated reverse-range inspect
         insp = opencode.inspect_session("ses_active01", full=True)
         self.assertEqual(insp["history"]["total_turns"], 6)
-        self.assertEqual(insp["history"]["returned_turns"], 4)
-        self.assertEqual(insp["history"]["from_latest_range"], [1, 4])
+        self.assertEqual(insp["history"]["returned_turns"], 3)
+        self.assertEqual(insp["history"]["from_latest_range"], [1, 3])
         self.assertTrue(insp["history"]["has_older"])
-        self.assertEqual(insp["history"]["older_turns_count"], 2)
-        self.assertIn("--range 5:6", insp["history"]["read_older_command"])
+        self.assertEqual(insp["history"]["older_turns_count"], 3)
+        self.assertIn("--range 4:6", insp["history"]["read_older_command"])
         last_reply = insp["turns"][-1]["messages"][-1]["text"]
         self.assertTrue(last_reply.endswith("END_MARKER"))
         self.assertGreater(len(last_reply), 3500)

@@ -331,7 +331,7 @@ def find_session_by_message_id(message_id: str, db_path: Path | None = None) -> 
 
 def inspect_session(
     session_id: str,
-    turns_limit: int = 4,
+    turns_limit: int = 3,
     full: bool = False,
     *,
     last_from: int = 1,

@@ -91,7 +91,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         last_from, last_to = parse_reverse_range(args.range)
         turns_limit = last_to - last_from + 1
     else:
-        turns_limit = 4 if args.turns is None else int(args.turns)
+        turns_limit = 3 if args.turns is None else int(args.turns)
         last_from = 1
         last_to = turns_limit if turns_limit > 0 else None
     all_turns = bool(args.all or (args.range is None and turns_limit <= 0))
@@ -451,8 +451,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp = sub.add_parser("inspect", help="Inspect a target session's status and clean conversation history")
     sp.add_argument("--target", required=True, help="Target address: codex:<id>, antigravity:<id>, or opencode:<id>")
-    sp.add_argument("--range", help="1-based reverse turn range X:Y (1=latest, e.g. 1:4, 5:12, or 12:5; single X reads turn X)")
-    sp.add_argument("--turns", type=int, default=None, help="Shorthand for --range 1:N (default: 1:4; 0 = all)")
+    sp.add_argument("--range", help="1-based reverse turn range X:Y (1=latest, e.g. 1:3, 4:10, or 10:4; single X reads turn X)")
+    sp.add_argument("--turns", type=int, default=None, help="Shorthand for --range 1:N (default: 1:3; 0 = all)")
     sp.add_argument("--all", action="store_true", help="Return all conversational turns from start to latest")
     sp.add_argument("--full", action="store_true", help="Include complete untruncated user/assistant message text")
     sp.add_argument("--include-tools", action="store_true", help="Also include tool call names/outputs (default: clean conversation only)")
