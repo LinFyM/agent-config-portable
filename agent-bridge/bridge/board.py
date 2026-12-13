@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlparse
 from . import antigravity_adapter as agy
 from . import codex_adapter as codex
 from . import opencode_adapter as opencode
-from .protocol import atomic_write_json, receipt_lock, state_dir, utc_now
+from .protocol import atomic_write_json, shared_state_lock, state_dir, utc_now
 
 
 DEFAULT_CLAIM_TTL = 7200       # 2 hours
@@ -238,7 +238,7 @@ def claim_workspace(
     if reconcile and bpath.exists():
         has_other_claims = False
         try:
-            with receipt_lock(bpath):
+            with shared_state_lock(bpath):
                 peek = json.loads(bpath.read_text(encoding="utf-8"))
                 repo_claims = (peek.get("repos", {}).get(repo_id) or {}).get("claims") or {}
                 has_other_claims = any(k != skey for k in repo_claims.keys())
@@ -252,7 +252,7 @@ def claim_workspace(
             )
             auto_pruned = {"roster": rec["pruned_roster"], "claims": rec["pruned_claims"]}
 
-    with receipt_lock(bpath):
+    with shared_state_lock(bpath):
         data = json.loads(bpath.read_text(encoding="utf-8")) if bpath.exists() else {"repos": {}}
         _prune_board(data, now)
         repo = data.setdefault("repos", {}).setdefault(
@@ -309,7 +309,7 @@ def record_note(
     now = time.time()
     bpath = board_path()
 
-    with receipt_lock(bpath):
+    with shared_state_lock(bpath):
         data = json.loads(bpath.read_text(encoding="utf-8")) if bpath.exists() else {"repos": {}}
         _prune_board(data, now)
         repo = data.setdefault("repos", {}).setdefault(repo_id, {"claims": {}, "notes": []})
@@ -350,7 +350,7 @@ def release_workspace(
     released = None
     note = None
 
-    with receipt_lock(bpath):
+    with shared_state_lock(bpath):
         data = json.loads(bpath.read_text(encoding="utf-8")) if bpath.exists() else {"repos": {}}
         _prune_board(data, now)
         repo = data.get("repos", {}).get(repo_id)
@@ -571,7 +571,7 @@ def _query_opencode_peers(repo_id: str, checkout_root: str, self_key: str, limit
 def _write_peer_cache(repo_id: str, payload: dict) -> None:
     cpath = peer_cache_path()
     try:
-        with receipt_lock(cpath):
+        with shared_state_lock(cpath):
             data = json.loads(cpath.read_text(encoding="utf-8")) if cpath.exists() else {"repos": {}}
             repos = data.setdefault("repos", {})
             repos[repo_id] = {**payload, "cached_ts": time.time(), "cached_utc": utc_now()}
@@ -697,7 +697,7 @@ def show_board(
     raw_roster: dict[str, dict] = {}
     retired: list[dict] = []
     if bpath.exists():
-        with receipt_lock(bpath):
+        with shared_state_lock(bpath):
             data = json.loads(bpath.read_text(encoding="utf-8"))
             _prune_board(data, now)
             repo = data.get("repos", {}).get(repo_id, {})

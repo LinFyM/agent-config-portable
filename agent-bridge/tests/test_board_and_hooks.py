@@ -192,6 +192,58 @@ class TestWorkspaceBoardAndHooks(unittest.TestCase):
         )
         self.assertEqual(json.loads(p3.stdout), {})
 
+    def test_codex_hook_deduplicates_unchanged_user_prompt_submit(self):
+        s_other = {"agent": "codex", "session_id": "cdx-other1", "host": "test-host"}
+        board.claim_workspace(self.repo, s_other, "Task A", files=["README.md"])
+        cdx_hook = ROOT / "hooks" / "codex_awareness_hook.py"
+
+        def run_hook(event_name: str, extra_env: dict | None = None) -> dict:
+            env = {**os.environ, **(extra_env or {})}
+            proc = subprocess.run(
+                [sys.executable, str(cdx_hook)],
+                input=json.dumps({"cwd": str(self.repo), "session_id": "cdx-self1", "hook_event_name": event_name}),
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=True,
+                env=env,
+            )
+            return json.loads(proc.stdout)
+
+        # 1. SessionStart emits notice and records state
+        out1 = run_hook("SessionStart")
+        self.assertIn("codex:cdx-other1", out1["hookSpecificOutput"]["additionalContext"])
+
+        # 2. Immediate UserPromptSubmit with unchanged board is deduplicated -> {}
+        out2 = run_hook("UserPromptSubmit")
+        self.assertEqual(out2, {})
+
+        # 3. Board changes (new peer registers) -> UserPromptSubmit emits updated notice
+        roster.register_roster(
+            self.repo,
+            {"agent": "antigravity", "session_id": "agy-new01", "host": "test-host"},
+            role="方案头脑风暴",
+            purpose="提案",
+            reconcile=False,
+        )
+        out3 = run_hook("UserPromptSubmit")
+        self.assertIn("antigravity:agy-new01", out3["hookSpecificOutput"]["additionalContext"])
+
+        # 4. Next unchanged UserPromptSubmit is deduplicated again
+        self.assertEqual(run_hook("UserPromptSubmit"), {})
+
+        # 5. SessionStart (e.g., resume) still refreshes context
+        out5 = run_hook("SessionStart")
+        self.assertIn("antigravity:agy-new01", out5["hookSpecificOutput"]["additionalContext"])
+
+        # 6. TTL expiry triggers a fresh UserPromptSubmit notice
+        hook_state = Path(os.environ["AGENT_BRIDGE_STATE_DIR"]) / "hook_state.json"
+        data = json.loads(hook_state.read_text(encoding="utf-8"))
+        data["sessions"]["cdx-self1"]["emitted_ts"] -= 7200
+        hook_state.write_text(json.dumps(data), encoding="utf-8")
+        out6 = run_hook("UserPromptSubmit", extra_env={"AGENT_BRIDGE_HOOK_RESEND_TTL": "3600"})
+        self.assertIn("antigravity:agy-new01", out6["hookSpecificOutput"]["additionalContext"])
+
     def test_roster_register_find_replace_and_hook_notice_without_injection(self):
         s_lead = {"agent": "codex", "session_id": "cdx-lead1", "host": "test-host"}
         s_exec = {"agent": "codex", "session_id": "cdx-exec1", "host": "test-host"}

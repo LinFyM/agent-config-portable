@@ -92,10 +92,16 @@ class TestProtocol(unittest.TestCase):
 
         g0 = protocol.check_and_record_chain_guard(s_a, "codex", "cdx-2222", "msg-chain-0001", max_depth=2)
         self.assertEqual(g0["depth"], 0)
-        # Mismatched pair on reply_to rejected
+        # Strict pairing opt-in rejects mismatched pair on reply_to
         with self.assertRaises(RuntimeError):
             protocol.check_and_record_chain_guard(
-                s_other, "antigravity", "agy-1111", "msg-chain-bad1", in_reply_to="msg-chain-0001", max_depth=2
+                s_other,
+                "antigravity",
+                "agy-1111",
+                "msg-chain-bad1",
+                in_reply_to="msg-chain-0001",
+                max_depth=2,
+                strict_pairing=True,
             )
         # Valid reply depth=1
         g1 = protocol.check_and_record_chain_guard(
@@ -152,17 +158,29 @@ class TestProtocol(unittest.TestCase):
         # Start records ':new', then rebind_chain_target locks it to concrete cdx-2222
         protocol.check_and_record_chain_guard(s_a, "codex", None, "msg-start-rebind1")
         self.assertTrue(protocol.rebind_chain_target("msg-start-rebind1", "codex", "cdx-2222"))
-        # Unrelated session replying to rebound start is rejected
+        # Strict pairing opt-in rejects unrelated session replying to rebound start
         with self.assertRaises(RuntimeError):
             protocol.check_and_record_chain_guard(
-                s_bad, "antigravity", "agy-1111", "msg-rebind-bad1", in_reply_to="msg-start-rebind1"
+                s_bad,
+                "antigravity",
+                "agy-1111",
+                "msg-rebind-bad1",
+                in_reply_to="msg-start-rebind1",
+                strict_pairing=True,
             )
+        # Default mode allows cross-party handoff / takeover reply while marking cross_party=True
+        handoff = protocol.check_and_record_chain_guard(
+            s_bad, "antigravity", "agy-1111", "msg-rebind-xpty1", in_reply_to="msg-start-rebind1"
+        )
+        self.assertTrue(handoff["cross_party"])
+        self.assertEqual(handoff["chain_root"], "msg-start-rebind1")
         # Concrete target replying succeeds
         ok_rep = protocol.check_and_record_chain_guard(
             s_c, "antigravity", "agy-1111", "msg-rebind-ok01", in_reply_to="msg-start-rebind1"
         )
         self.assertEqual(ok_rep["depth"], 1)
         self.assertTrue(ok_rep["known_parent"])
+        self.assertFalse(ok_rep["cross_party"])
 
         # Unknown historical reply falls back with known_parent=False
         hist = protocol.check_and_record_chain_guard(
@@ -180,6 +198,56 @@ class TestProtocol(unittest.TestCase):
                 s_a, "codex", "cdx-2222", "msg-after-exp01", in_reply_to="msg-rebind-ok01", ttl_seconds=60
             )
         self.assertIn("expired", str(ctx.exception))
+
+    def test_shared_lock_concurrency_chain_cap_audit_rotation_and_lock_pruning(self):
+        # 1. Concurrent threads sharing chain_state_lock must not fail with BlockingIOError
+        s_a = {"agent": "antigravity", "session_id": "agy-conc1", "host": "test-host"}
+        s_b = {"agent": "codex", "session_id": "cdx-conc2", "host": "test-host"}
+        errors: list[Exception] = []
+
+        def worker(i: int):
+            try:
+                protocol.check_and_record_chain_guard(
+                    s_a if i % 2 == 0 else s_b,
+                    "codex" if i % 2 == 0 else "antigravity",
+                    "cdx-conc2" if i % 2 == 0 else "agy-conc1",
+                    f"msg-conc-{i:04d}",
+                    max_entries=10,
+                )
+            except Exception as err:
+                errors.append(err)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(16)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(errors, [])
+
+        # 2. Rolling cap keeps chain_state bounded without expired tombstones
+        data = json.loads(protocol.chain_state_path().read_text(encoding="utf-8"))
+        self.assertLessEqual(len(data["messages"]), 10)
+        self.assertEqual(data["expired"], {})
+
+        # 3. Audit log rotates cleanly once size exceeds threshold
+        with mock.patch.dict(os.environ, {"AGENT_BRIDGE_AUDIT_MAX_BYTES": "200"}):
+            for idx in range(5):
+                protocol.append_audit({"action": "send", "message_id": f"msg-rot-{idx:04d}", "status": "observed"})
+        rotated = protocol.audit_log_path().with_name("audit.jsonl.1")
+        self.assertTrue(rotated.is_file())
+        self.assertTrue(protocol.audit_log_path().is_file())
+
+        # 4. Stale orphaned receipt .lock files are pruned while fresh ones stay untouched
+        old_lock = protocol.receipts_dir() / "codex-old-stale-0001.json.lock"
+        fresh_lock = protocol.receipts_dir() / "codex-fresh-0001.json.lock"
+        old_lock.write_text("", encoding="utf-8")
+        fresh_lock.write_text("", encoding="utf-8")
+        stale_ts = time.time() - 100000
+        os.utime(old_lock, (stale_ts, stale_ts))
+        removed = protocol.prune_stale_receipt_locks(max_age_seconds=3600)
+        self.assertGreaterEqual(removed, 1)
+        self.assertFalse(old_lock.exists())
+        self.assertTrue(fresh_lock.exists())
 
 
 class TestAntigravityAdapterAndCLI(unittest.TestCase):

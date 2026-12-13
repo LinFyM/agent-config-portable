@@ -15,15 +15,21 @@ from .protocol import (
     append_audit,
     atomic_write_json,
     build_history_pagination,
+    build_offloaded_stub,
     check_and_record_chain_guard,
+    codex_offload_threshold,
     extract_header_message_id,
+    extract_offloaded_message_path,
     load_or_init_receipt,
     rebind_chain_target,
     receipt_lock,
     server_receipt_path,
+    sha256_text,
+    split_framed_message,
     utc_now,
     validate_message_id,
     validate_session_id,
+    write_offloaded_message,
 )
 
 ACCEPTED_STATUSES = {"accepted", "observed", "processed"}
@@ -171,7 +177,14 @@ def _matches_user_item(item: dict, message_id: str, message: str | None) -> bool
         return True
     text = _extract_item_text(item)
     if message is not None:
-        return text == message
+        if text == message:
+            return True
+        if extract_header_message_id(text) == message_id:
+            off_text = extract_offloaded_message_path(text)
+            off_msg = extract_offloaded_message_path(message)
+            if off_text is not None and off_text == off_msg:
+                return True
+        return False
     return extract_header_message_id(text) == message_id
 
 
@@ -346,7 +359,16 @@ def _route_send(
             continue
 
         turn_id = result["turnId"] if route == "steer" else result["turn"]["id"]
-        _save(path, record, status="accepted", turn_id=turn_id, accepted_utc=utc_now(), rpc_error_code=None)
+        _save(
+            path,
+            record,
+            status="accepted",
+            turn_id=turn_id,
+            accepted_utc=utc_now(),
+            rpc_error_code=None,
+            error_type=None,
+            error_utc=None,
+        )
         return
 
 
@@ -552,7 +574,17 @@ def inspect_thread(
                 txt = _extract_item_text(item)
                 if txt:
                     role = "user" if kind == "userMessage" else "assistant"
-                    msgs.append({"role": role, "type": kind, "text": txt})
+                    msg_entry: dict = {"role": role, "type": kind, "text": txt}
+                    if kind == "userMessage":
+                        offload_path = extract_offloaded_message_path(txt)
+                        if offload_path is not None:
+                            msg_entry["offloaded"] = True
+                            msg_entry["payload_file"] = str(offload_path)
+                            if offload_path.is_file():
+                                msg_entry["text"] = offload_path.read_text(encoding="utf-8", errors="replace").rstrip("\n")
+                            else:
+                                msg_entry["payload_missing"] = True
+                    msgs.append(msg_entry)
                 elif include_tools and kind not in {"userMessage", "agentMessage", "reasoning"}:
                     summary = item.get("command") or item.get("tool") or item.get("name") or kind
                     msgs.append({"role": "tool", "type": kind, "summary": str(summary)[:300]})
@@ -691,12 +723,51 @@ def _delivery_result(
     }
     if replay:
         result["idempotent_replay"] = True
+    if record.get("payload_offloaded"):
+        result["payload_offloaded"] = True
+        result["payload_file"] = record.get("payload_file")
+        if record.get("payload_chars") is not None:
+            result["payload_chars"] = record["payload_chars"]
     for key in ("thread_settings", "resumed_settings"):
         if key in record:
             result[key] = record[key]
     if wait_reply:
         result["reply"] = reply
     return result
+
+
+def _prepare_delivery_message(
+    path: Path,
+    record: dict,
+    full_message: str,
+    message_id: str,
+    *,
+    inline: bool = False,
+    offload_threshold: int | None = None,
+    summary: str | None = None,
+) -> str:
+    """Offload long Codex payloads to local files so Codex compaction does not retain full bodies forever."""
+    if record.get("payload_offloaded") and record.get("payload_file"):
+        payload_path = Path(record["payload_file"])
+        if not payload_path.is_file():
+            payload_path = write_offloaded_message(message_id, full_message)
+        stub, _ = build_offloaded_stub(full_message, payload_path, summary=summary)
+        return stub
+
+    threshold = codex_offload_threshold(offload_threshold, inline=inline)
+    _, body = split_framed_message(full_message)
+    if threshold > 0 and len(body) > threshold:
+        payload_path = write_offloaded_message(message_id, full_message)
+        stub, body_chars = build_offloaded_stub(full_message, payload_path, summary=summary)
+        _save(
+            path,
+            record,
+            payload_offloaded=True,
+            payload_file=str(payload_path),
+            payload_chars=body_chars,
+        )
+        return stub
+    return full_message
 
 
 def _deliver(
@@ -713,6 +784,9 @@ def _deliver(
     socket_path: str | None,
     in_reply_to: str | None,
     create_params: dict | None = None,
+    inline: bool = False,
+    offload_threshold: int | None = None,
+    summary: str | None = None,
 ) -> dict:
     message_id = validate_message_id(message_id)
     if in_reply_to is not None:
@@ -728,21 +802,36 @@ def _deliver(
         if replay and not wait_reply:
             return _delivery_result(record, alias, replay, None, wait_reply)
 
+        if replay and record.get("payload_offloaded") and record.get("payload_file"):
+            delivery_message, _ = build_offloaded_stub(message, Path(record["payload_file"]), summary=summary)
+        elif replay:
+            delivery_message = message
+        else:
+            delivery_message = _prepare_delivery_message(
+                path,
+                record,
+                message,
+                message_id,
+                inline=inline,
+                offload_threshold=offload_threshold,
+                summary=summary,
+            )
+
         daemon = discover_codex_daemon(socket_path)
         if not daemon.get("ok"):
             raise RuntimeError(f"Codex daemon unavailable: {daemon}")
         with CodexRPCClient(daemon["socketPath"]) as client:
             if ambiguous:
-                evidence, _ = _refresh_delivery(client, path, record, message)
+                evidence, _ = _refresh_delivery(client, path, record, delivery_message)
                 if not evidence["observed"]:
                     _save(path, record, status="delivery_unknown")
                     raise RuntimeError(f"Codex delivery is ambiguous; inspect the original request in {path}")
                 replay = True
             elif not replay:
-                _deliver_new(client, path, record, message, mode, create_params)
+                _deliver_new(client, path, record, delivery_message, mode, create_params)
             reply = None
             if wait_reply or not replay:
-                reply = _verify_delivery(client, path, record, message, verify_seconds, wait_reply, reply_timeout)
+                reply = _verify_delivery(client, path, record, delivery_message, verify_seconds, wait_reply, reply_timeout)
         append_audit({
             "action": "start_and_send" if create_params is not None else "send",
             "sender": record["sender"],
@@ -751,6 +840,8 @@ def _deliver(
             "turn_id": record.get("turn_id"),
             "status": record["status"],
             "body_sha256": record.get("body_sha256"),
+            "payload_offloaded": bool(record.get("payload_offloaded")),
+            "payload_file": record.get("payload_file"),
             "receipt": str(path),
         })
         return _delivery_result(record, alias, replay, reply, wait_reply)
@@ -770,12 +861,15 @@ def start_thread(
     receipt_path: Path | None = None,
     socket_path: str | None = None,
     in_reply_to: str | None = None,
+    inline: bool = False,
+    offload_threshold: int | None = None,
+    summary: str | None = None,
 ) -> dict:
     create_params = {"cwd": str(Path(cwd).resolve()) if cwd else None, "title": title, "model": model, "effort": effort}
     return _deliver(
         None, message, message_id, sender, mode="start", verify_seconds=verify_seconds, wait_reply=wait_reply,
         reply_timeout=reply_timeout, receipt_path=receipt_path, socket_path=socket_path, in_reply_to=in_reply_to,
-        create_params=create_params,
+        create_params=create_params, inline=inline, offload_threshold=offload_threshold, summary=summary,
     )
 
 
@@ -791,11 +885,14 @@ def send_to_thread(
     receipt_path: Path | None = None,
     socket_path: str | None = None,
     in_reply_to: str | None = None,
+    inline: bool = False,
+    offload_threshold: int | None = None,
+    summary: str | None = None,
 ) -> dict:
     if mode not in {"auto", "steer", "start"}:
         raise ValueError(f"Unsupported Codex delivery mode {mode!r}")
     return _deliver(
         validate_session_id(thread_id), message, message_id, sender, mode=mode, verify_seconds=verify_seconds,
         wait_reply=wait_reply, reply_timeout=reply_timeout, receipt_path=receipt_path, socket_path=socket_path,
-        in_reply_to=in_reply_to,
+        in_reply_to=in_reply_to, inline=inline, offload_threshold=offload_threshold, summary=summary,
     )

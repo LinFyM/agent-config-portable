@@ -9,8 +9,8 @@ Local bidirectional messaging, clean history reading, and workspace-awareness br
   - Addresses: `codex:<uuid>` (`codex://threads/<uuid>`), `antigravity:<uuid>` (`conversation://<uuid>`), and `opencode:<session_id>` (`oc:<session_id>`).
   - Always generates canonical written-standard `由 Agent 发送：<Platform> (id: <session>, host: <host>) [msg: <id>] [reply_to: <id>]` framing (with backward-compatible parsing for legacy `由agent发送：` transcripts); message body is strictly payload text. Executable `[reply-via]` hints are disabled by default (`--include-reply-hint` opt-in).
   - Locked, atomic, idempotent receipts under `~/.local/state/agent-bridge/receipts/` binding `(operation, target/create_params, sender, body_sha256, in_reply_to)`.
-  - Reply-chain tracking (`~/.local/state/agent-bridge/chain_state.json`): enforces `reply_to` pair matching and tracks `chain_root`/`depth`; depth, TTL, and pair rate limits are disabled by default (`0`) for long-running multi-round collaborations and remain optional via `AGENT_BRIDGE_MAX_DEPTH`, `AGENT_BRIDGE_CHAIN_TTL`, and `AGENT_BRIDGE_RATE_LIMIT`.
-  - Metadata-only audit log (`~/.local/state/agent-bridge/audit.jsonl`, mode `0600`): never logs full message body or tokens.
+  - Reply-chain tracking (`~/.local/state/agent-bridge/chain_state.json`, guarded by a blocking `shared_state_lock` and capped at `2000` rolling entries): correlates `chain_root`/`depth` across both 2-party replies and 3-party / role-takeover handoffs (`cross_party: true`); strict 2-party pairing (`AGENT_BRIDGE_STRICT_PAIRING=1`), depth (`AGENT_BRIDGE_MAX_DEPTH`), TTL (`AGENT_BRIDGE_CHAIN_TTL`), and pair rate limits (`AGENT_BRIDGE_RATE_LIMIT`) are disabled by default (`0`) and remain optional.
+  - Metadata-only audit log (`~/.local/state/agent-bridge/audit.jsonl`, mode `0600`, auto-rotates at `10 MiB`): never logs full message body or tokens. Stale orphaned receipt `.lock` files (`> 24h`) and OpenCode run logs (`> 7d`) are pruned opportunistically.
 - **OpenCode (`bridge/opencode_adapter.py`)**:
   - Read-only SQLite access (`mode=ro`, WAL-safe) to `~/.local/share/opencode/opencode.db` (`session_v2`, `session_message`, `session_part`) for `health`, `list`, `inspect`, `peers`, and `roster` archival reconciliation (`time_archived IS NULL`).
   - `send` and `start` invoke the official `opencode run` CLI with standardized `由 Agent 发送：...` framing, automatically preserving each existing session's `directory` (`cwd`), `model` (`provider/id#variant`), and `agent`, with detached async delivery (`--wait-reply` opt-in), locked receipts, and DB-backed `observed` / `processed` verification.
@@ -18,6 +18,7 @@ Local bidirectional messaging, clean history reading, and workspace-awareness br
   - Discovers the running local Codex app-server daemon via `codex app-server daemon version` (never starts/replaces the daemon) and speaks official JSON-RPC over Unix WebSocket (`websocket-client`).
   - Preserves existing thread model, reasoning effort, approval policy, and `cwd` on `thread/resume` (no settings overrides).
   - Uses one canonical receipt per message ID. Codex's optional `--receipt` exposes that receipt at a local alias. A new thread's creation request is recorded before `thread/start`, and the new thread ID is saved before naming it or starting a turn.
+  - **Automatic payload offloading for Codex compaction efficiency**: Because Codex's compaction retains `role: "user"` messages verbatim (`retained_context.user_messages`), any Codex `send` / `start` payload whose body exceeds `600` chars (configurable via `--offload-threshold` or `AGENT_BRIDGE_CODEX_OFFLOAD_CHARS`; opt out with `--inline` or `0`) is atomically saved (`0600`) to `~/.local/state/agent-bridge/messages/<msg_id>.md` (30-day retention by default) and delivered as a compact header + preview/summary (`--summary`) + file-path pointer so the recipient reads the full text via compactable tool output. `agent-bridge inspect --target codex:<id> --full` transparently expands validated offloaded message files back to their full text. Antigravity and OpenCode summarize history across compaction and keep payloads inline.
   - `--mode steer` requires an active turn. `--mode start` requires an idle turn. `auto` selects the current route and may retry it after an explicit rejection and a confirmed change in turn state.
   - `thread/start` creates the thread. `turn/start` or `turn/steer` accepts the message. An ordered history check matching the user input advances the receipt to `observed`. Only activity after the matching item advances it to `processed`.
 - **Codex → Antigravity (`bridge/sidecar_server.py` + `bridge/antigravity_adapter.py`)**:
@@ -65,7 +66,7 @@ Claims are advisory. Review `conflicts` before writing overlapping files in the 
 
 ## Native workspace hooks
 
-For Codex, merge these events into `hooks.json` under the active `CODEX_HOME`, normally `~/.codex`. Use `/hooks` to review and trust the two exact command definitions. `SessionStart` reads the snapshot at startup or resume. `UserPromptSubmit` refreshes it for later user prompts.
+For Codex, merge these events into `hooks.json` under the active `CODEX_HOME`, normally `~/.codex`. Use `/hooks` to review and trust the two exact command definitions. `SessionStart` reads the snapshot at startup or resume. `UserPromptSubmit` refreshes it only when the workspace notice changes (or after `AGENT_BRIDGE_HOOK_RESEND_TTL`, default `3600` seconds), deduplicating unchanged turns via `~/.local/state/agent-bridge/hook_state.json`.
 
 ```json
 {

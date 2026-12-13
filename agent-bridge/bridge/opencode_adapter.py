@@ -486,6 +486,32 @@ def inspect_session(
     return out
 
 
+def _prepare_run_log_path(message_id: str) -> Path:
+    run_logs = state_dir() / "opencode-runs"
+    run_logs.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(run_logs, 0o700)
+    except OSError:
+        pass
+    log_path = run_logs / f"{message_id}.log"
+    try:
+        raw_days = os.environ.get("AGENT_BRIDGE_OPENCODE_LOG_RETENTION_DAYS", "").strip()
+        days = int(raw_days) if raw_days else 7
+        if days > 0:
+            cutoff = time.time() - days * 86400
+            for item in run_logs.glob("*.log"):
+                if item.name == log_path.name:
+                    continue
+                try:
+                    if item.stat().st_mtime < cutoff:
+                        item.unlink()
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return log_path
+
+
 def send_message(
     session_id: str,
     message: str,
@@ -605,13 +631,7 @@ def send_message(
             record.update(status=new_status, evidence=ev, accepted_utc=utc_now())
             atomic_write_json(rpath, record)
         else:
-            run_logs = state_dir() / "opencode-runs"
-            run_logs.mkdir(parents=True, exist_ok=True)
-            try:
-                os.chmod(run_logs, 0o700)
-            except OSError:
-                pass
-            log_path = run_logs / f"{mid}.log"
+            log_path = _prepare_run_log_path(mid)
             log_fh = open(log_path, "wb")
             try:
                 os.chmod(log_path, 0o600)
@@ -778,13 +798,7 @@ def start_session(
         cmd.extend(["--format", "json", "--", message])
 
         env = _child_env(session_id=None)
-        run_logs = state_dir() / "opencode-runs"
-        run_logs.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(run_logs, 0o700)
-        except OSError:
-            pass
-        log_path = run_logs / f"{mid}.log"
+        log_path = _prepare_run_log_path(mid)
 
         if wait_reply:
             try:

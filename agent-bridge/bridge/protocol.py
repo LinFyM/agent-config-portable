@@ -26,6 +26,16 @@ AGENT_DISPLAY_NAMES = {
     "cli": "CLI",
 }
 _HEADER_MSG_ID_RE = re.compile(r"\[msg:\s*([A-Za-z0-9][A-Za-z0-9_-]{7,95})\]")
+_OFFLOAD_PATH_RE = re.compile(r"完整正文见\s*`([^`\n]+?\.md)`")
+
+DEFAULT_CODEX_OFFLOAD_CHARS = 600
+DEFAULT_OFFLOAD_PREVIEW_CHARS = 180
+DEFAULT_OFFLOAD_SUMMARY_CHARS = 240
+DEFAULT_MESSAGE_RETENTION_DAYS = 30
+DEFAULT_CHAIN_MAX_ENTRIES = 2000
+DEFAULT_AUDIT_MAX_BYTES = 10 * 1024 * 1024
+DEFAULT_LOCK_PRUNE_INTERVAL = 3600
+DEFAULT_STALE_LOCK_AGE = 86400
 
 DELIVERY_DONE_STATUSES = frozenset({"accepted", "observed", "processed", "steered", "processing_verified"})
 DELIVERY_AMBIGUOUS_STATUSES = frozenset({"creating", "sending", "delivery_unknown"})
@@ -67,6 +77,131 @@ def receipts_dir() -> Path:
     except OSError:
         pass
     return path
+
+
+def messages_dir() -> Path:
+    path = state_dir() / "messages"
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+    return path
+
+
+def message_payload_path(message_id: str) -> Path:
+    mid = validate_message_id(message_id)
+    root = messages_dir().resolve()
+    path = (root / f"{mid}.md").resolve()
+    if path.parent != root:
+        raise ValueError("Resolved message payload path escaped messages directory")
+    return path
+
+
+def codex_offload_threshold(override: int | None = None, *, inline: bool = False) -> int:
+    """Character threshold above which Codex payloads offload to local message files (0 disables)."""
+    if inline:
+        return 0
+    if override is not None:
+        return max(0, int(override))
+    raw = os.environ.get("AGENT_BRIDGE_CODEX_OFFLOAD_CHARS", "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            pass
+    return DEFAULT_CODEX_OFFLOAD_CHARS
+
+
+def split_framed_message(formatted: str) -> tuple[str, str]:
+    """Split canonical agent-bridge header preamble and payload body."""
+    if has_agent_prefix(formatted) and "\n\n" in formatted:
+        preamble, body = formatted.split("\n\n", 1)
+        return preamble, body
+    return "", formatted
+
+
+def _compact_preview(text: str, max_chars: int) -> str:
+    lines = [" ".join(line.strip().split()) for line in text.splitlines() if line.strip()]
+    joined = " / ".join(lines)
+    if len(joined) <= max_chars:
+        return joined
+    return joined[: max(1, max_chars - 1)].rstrip() + "…"
+
+
+def write_offloaded_message(message_id: str, full_formatted: str) -> Path:
+    """Atomically persist full framed message (0600) and opportunistically prune old files."""
+    path = message_payload_path(message_id)
+    tmp = path.with_suffix(path.suffix + f".{os.getpid()}.partial")
+    tmp.write_text(full_formatted.rstrip("\n") + "\n", encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(path)
+
+    # Best-effort TTL pruning for old offloaded messages
+    try:
+        raw_days = os.environ.get("AGENT_BRIDGE_MESSAGE_RETENTION_DAYS", "").strip()
+        days = int(raw_days) if raw_days else DEFAULT_MESSAGE_RETENTION_DAYS
+        if days > 0:
+            cutoff = time.time() - days * 86400
+            for item in messages_dir().glob("*.md"):
+                if item.name == path.name:
+                    continue
+                try:
+                    if item.stat().st_mtime < cutoff:
+                        item.unlink()
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return path
+
+
+def build_offloaded_stub(
+    full_formatted: str,
+    payload_path: Path,
+    *,
+    summary: str | None = None,
+    preview_chars: int = DEFAULT_OFFLOAD_PREVIEW_CHARS,
+) -> tuple[str, int]:
+    """Build compact Codex user-turn stub pointing to the offloaded message file."""
+    preamble, body = split_framed_message(full_formatted)
+    body_chars = len(body)
+    if summary and summary.strip():
+        snippet = _compact_preview(summary.strip(), DEFAULT_OFFLOAD_SUMMARY_CHARS)
+    else:
+        snippet = _compact_preview(body, preview_chars)
+    stub_body = (
+        f"[长消息已落盘] 共 {body_chars} 字符，完整正文见 `{payload_path}`（请先读取该文件再处理）。\n"
+        f"摘要：{snippet}"
+    )
+    if preamble:
+        return f"{preamble}\n\n{stub_body}", body_chars
+    return stub_body, body_chars
+
+
+def extract_offloaded_message_path(text: str) -> Path | None:
+    """Extract and strictly validate an offloaded payload path inside messages_dir()."""
+    if not text or not has_agent_prefix(text):
+        return None
+    m = _OFFLOAD_PATH_RE.search(text)
+    if not m:
+        return None
+    raw_path = m.group(1).strip()
+    try:
+        resolved = Path(raw_path).expanduser().resolve()
+        root = messages_dir().resolve()
+        if resolved.parent != root:
+            return None
+        stem = validate_message_id(resolved.stem)
+        header_mid = extract_header_message_id(text)
+        if header_mid and stem != header_mid:
+            return None
+        return resolved
+    except (OSError, ValueError):
+        return None
 
 
 def audit_log_path() -> Path:
@@ -290,8 +425,16 @@ def atomic_write_json(path: Path, data: dict) -> None:
 
 
 def append_audit(event: dict) -> None:
-    """Append metadata-only audit entry (never store message body or secrets)."""
+    """Append metadata-only audit entry (never store message body or secrets), rotating above 10 MiB."""
     path = audit_log_path()
+    try:
+        raw_max = os.environ.get("AGENT_BRIDGE_AUDIT_MAX_BYTES", "").strip()
+        max_bytes = int(raw_max) if raw_max else DEFAULT_AUDIT_MAX_BYTES
+        if max_bytes > 0 and path.is_file() and path.stat().st_size >= max_bytes:
+            rotated = path.with_name(path.name + ".1")
+            path.replace(rotated)
+    except OSError:
+        pass
     sanitized = {k: v for k, v in event.items() if k not in {"message", "body", "token", "csrf"}}
     record = {"ts_utc": utc_now(), "protocol_version": PROTOCOL_VERSION, **sanitized}
     line = json.dumps(record, ensure_ascii=False) + "\n"
@@ -304,6 +447,7 @@ def append_audit(event: dict) -> None:
 
 @contextmanager
 def receipt_lock(path: Path):
+    """Non-blocking exclusive lock for per-message receipts (rejects concurrent duplicate retries)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(path.suffix + ".lock")
     with lock_path.open("w", encoding="utf-8") as fh:
@@ -312,6 +456,71 @@ def receipt_lock(path: Path):
             yield
         finally:
             fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+@contextmanager
+def shared_state_lock(path: Path, timeout: float = 5.0):
+    """Blocking exclusive lock with timeout for shared state files (chain_state, board, cache, hooks)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.with_suffix(path.suffix + ".lock")
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    with lock_path.open("a+", encoding="utf-8") as fh:
+        try:
+            os.chmod(lock_path, 0o600)
+        except OSError:
+            pass
+        delay = 0.01
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Timed out waiting for shared state lock {lock_path} after {timeout}s") from None
+                time.sleep(delay)
+                delay = min(0.05, delay * 1.5)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def prune_stale_receipt_locks(max_age_seconds: int = DEFAULT_STALE_LOCK_AGE) -> int:
+    """Opportunistically remove orphaned old .json.lock files in receipts_dir (at most once per hour)."""
+    rdir = receipts_dir()
+    marker = rdir / ".lock_prune_ts"
+    now = time.time()
+    try:
+        if marker.is_file() and (now - marker.stat().st_mtime) < DEFAULT_LOCK_PRUNE_INTERVAL:
+            return 0
+        marker.write_text(f"{int(now)}\n", encoding="utf-8")
+        try:
+            os.chmod(marker, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        return 0
+
+    removed = 0
+    cutoff = now - max(60, int(max_age_seconds))
+    for lock_file in rdir.glob("*.json.lock"):
+        try:
+            st = lock_file.stat()
+            if st.st_mtime >= cutoff:
+                continue
+            with lock_file.open("a+", encoding="utf-8") as fh:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                try:
+                    lock_file.unlink(missing_ok=True)
+                    removed += 1
+                finally:
+                    fcntl.flock(fh, fcntl.LOCK_UN)
+        except OSError:
+            continue
+    return removed
 
 
 def compute_request_binding(
@@ -392,6 +601,10 @@ def load_or_init_receipt(
         "status": "new",
     }
     atomic_write_json(path, record)
+    try:
+        prune_stale_receipt_locks()
+    except Exception:
+        pass
     return record
 
 
@@ -406,12 +619,23 @@ def check_and_record_chain_guard(
     window_seconds: int | None = None,
     max_per_window: int | None = None,
     ttl_seconds: int | None = None,
+    strict_pairing: bool | None = None,
+    max_entries: int | None = None,
 ) -> dict:
-    """Track reply-chain pairing/depth; optional depth, TTL, and pair rate limits are disabled (0) by default."""
+    """Track reply-chain depth and correlation; depth/TTL/rate/strict-pairing limits are opt-in (disabled by default)."""
     depth_limit = max_depth if max_depth is not None else int(os.environ.get("AGENT_BRIDGE_MAX_DEPTH", "0"))
     win_sec = window_seconds if window_seconds is not None else int(os.environ.get("AGENT_BRIDGE_WINDOW_SECONDS", "600"))
     rate_limit = max_per_window if max_per_window is not None else int(os.environ.get("AGENT_BRIDGE_RATE_LIMIT", "0"))
     chain_ttl = ttl_seconds if ttl_seconds is not None else int(os.environ.get("AGENT_BRIDGE_CHAIN_TTL", "0"))
+    if strict_pairing is None:
+        strict_pair = os.environ.get("AGENT_BRIDGE_STRICT_PAIRING", "0").strip().lower() in {"1", "true", "yes"}
+    else:
+        strict_pair = bool(strict_pairing)
+    if max_entries is None:
+        raw_cap = os.environ.get("AGENT_BRIDGE_CHAIN_MAX_ENTRIES", "").strip()
+        cap = int(raw_cap) if raw_cap else DEFAULT_CHAIN_MAX_ENTRIES
+    else:
+        cap = int(max_entries)
 
     cpath = chain_state_path()
     now = time.time()
@@ -419,7 +643,7 @@ def check_and_record_chain_guard(
     target_addr = f"{target_agent}:{target_session or 'new'}"
     pair_key = f"{sender_addr}->{target_addr}"
 
-    with receipt_lock(cpath):
+    with shared_state_lock(cpath):
         data = (
             json.loads(cpath.read_text(encoding="utf-8"))
             if cpath.exists()
@@ -451,12 +675,14 @@ def check_and_record_chain_guard(
                 "depth": existing["depth"],
                 "chain_root": existing["chain_root"],
                 "known_parent": existing.get("known_parent", True),
+                "cross_party": bool(existing.get("cross_party", False)),
                 "replayed": True,
             }
 
         depth = 0
         chain_root = message_id
         known_parent = True
+        cross_party = False
         if in_reply_to:
             if chain_ttl > 0 and in_reply_to in expired:
                 raise RuntimeError(f"reply_to {in_reply_to} is a known expired message (TTL={chain_ttl}s)")
@@ -471,14 +697,16 @@ def check_and_record_chain_guard(
                     and not parent_target.endswith(":new")
                     and {sender_addr, target_addr} != {parent_sender, parent_target}
                 ):
-                    raise RuntimeError(
-                        f"reply_to {in_reply_to} pairing mismatch: expected pair "
-                        f"{parent_sender} <-> {parent_target}, got {sender_addr} -> {target_addr}"
-                    )
+                    if strict_pair:
+                        raise RuntimeError(
+                            f"reply_to {in_reply_to} pairing mismatch: expected pair "
+                            f"{parent_sender} <-> {parent_target}, got {sender_addr} -> {target_addr}"
+                        )
+                    cross_party = True
                 depth = int(parent.get("depth", 0)) + 1
                 chain_root = parent.get("chain_root", in_reply_to)
             else:
-                # Untracked historical message ID (e.g. sent before chain_state existed)
+                # Untracked historical message ID (e.g. sent before chain_state existed or evicted)
                 known_parent = False
                 depth = 1
                 chain_root = in_reply_to
@@ -502,14 +730,27 @@ def check_and_record_chain_guard(
             "chain_root": chain_root,
             "in_reply_to": in_reply_to,
             "known_parent": known_parent,
+            "cross_party": cross_party,
             "sender_addr": sender_addr,
             "target_addr": target_addr,
         }
+        # Keep chain_state bounded without adding tombstones so old replies remain non-fatal.
+        if cap > 0 and len(messages) > cap:
+            ordered = sorted(messages.items(), key=lambda kv: float((kv[1] or {}).get("ts", 0)))
+            to_drop = len(messages) - cap
+            for old_mid, _ in ordered:
+                if to_drop <= 0:
+                    break
+                if old_mid in {message_id, in_reply_to}:
+                    continue
+                del messages[old_mid]
+                to_drop -= 1
         atomic_write_json(cpath, data)
         return {
             "depth": depth,
             "chain_root": chain_root,
             "known_parent": known_parent,
+            "cross_party": cross_party,
             "replayed": False,
         }
 
@@ -524,7 +765,7 @@ def rebind_chain_target(message_id: str, target_agent: str, target_session: str)
     cpath = chain_state_path()
     if not cpath.exists():
         return False
-    with receipt_lock(cpath):
+    with shared_state_lock(cpath):
         data = json.loads(cpath.read_text(encoding="utf-8"))
         entry = data.get("messages", {}).get(mid)
         if not entry:

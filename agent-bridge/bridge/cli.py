@@ -151,6 +151,8 @@ def cmd_start(args: argparse.Namespace) -> int:
             raise ValueError("--cwd is only supported for --agent codex or opencode; use --project-id for antigravity")
         if args.receipt:
             raise ValueError("--receipt is server-controlled for antigravity; pass --message-id for idempotent retries")
+        if args.offload_threshold is not None:
+            raise ValueError("--offload-threshold is only supported for --agent codex")
     elif agent == "opencode":
         if args.effort:
             raise ValueError("--effort is only supported for --agent codex; pass --model provider/model#variant for opencode")
@@ -158,6 +160,8 @@ def cmd_start(args: argparse.Namespace) -> int:
             raise ValueError("--project-id and --tag are only supported for --agent antigravity")
         if args.receipt:
             raise ValueError("--receipt is server-controlled for opencode; pass --message-id for idempotent retries")
+        if args.offload_threshold is not None:
+            raise ValueError("--offload-threshold is only supported for --agent codex")
     else:
         if args.project_id or args.tag:
             raise ValueError("--project-id and --tag are only supported for --agent antigravity")
@@ -188,6 +192,9 @@ def cmd_start(args: argparse.Namespace) -> int:
             receipt_path=receipt,
             socket_path=args.codex_socket,
             in_reply_to=args.in_reply_to,
+            inline=bool(args.inline),
+            offload_threshold=args.offload_threshold,
+            summary=args.summary,
         )
     elif agent == "antigravity":
         res = agy.start_conversation(
@@ -228,6 +235,8 @@ def cmd_send(args: argparse.Namespace) -> int:
             raise ValueError("--wait-reply is only supported for codex or opencode targets")
         if args.receipt:
             raise ValueError("--receipt is server-controlled for antigravity; pass --message-id for idempotent retries")
+        if args.offload_threshold is not None:
+            raise ValueError("--offload-threshold is only supported for codex targets")
     elif agent == "opencode":
         if args.mode is not None:
             raise ValueError("--mode is only supported for codex targets")
@@ -235,6 +244,8 @@ def cmd_send(args: argparse.Namespace) -> int:
             raise ValueError("--title on send is only supported for antigravity targets")
         if args.receipt:
             raise ValueError("--receipt is server-controlled for opencode; pass --message-id for idempotent retries")
+        if args.offload_threshold is not None:
+            raise ValueError("--offload-threshold is only supported for codex targets")
     else:
         if args.title:
             raise ValueError("--title on send is only supported for antigravity targets")
@@ -264,6 +275,9 @@ def cmd_send(args: argparse.Namespace) -> int:
             receipt_path=receipt,
             socket_path=args.codex_socket,
             in_reply_to=args.in_reply_to,
+            inline=bool(args.inline),
+            offload_threshold=args.offload_threshold,
+            summary=args.summary,
         )
     elif agent == "antigravity":
         verify_sec = args.verify_seconds if args.verify_seconds is not None else 3.0
@@ -474,6 +488,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--from-agent", help="Override detected sender agent (metadata/diagnostics)")
     sp.add_argument("--from-session", help="Override detected sender session ID (metadata/diagnostics)")
     sp.add_argument("--include-reply-hint", action="store_true", help="Opt-in: append [reply-via] command hint")
+    sp.add_argument("--summary", help="Optional concise summary for Codex offloaded payload stub")
+    sp.add_argument("--inline", action="store_true", help="Force inline Codex delivery without payload offloading")
+    sp.add_argument("--offload-threshold", type=int, default=None, help="Override Codex payload offload char threshold (default: 600; 0 disables)")
     sp.add_argument("--receipt", help="Explicit receipt JSON path (codex only)")
     sp.add_argument("--verify-seconds", type=float, default=60.0)
     sp.add_argument("--wait-reply", action="store_true", help="Wait for turn completion (codex/opencode)")
@@ -490,6 +507,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--from-agent", help="Override detected sender agent (metadata/diagnostics)")
     sp.add_argument("--from-session", help="Override detected sender session ID (metadata/diagnostics)")
     sp.add_argument("--include-reply-hint", action="store_true", help="Opt-in: append [reply-via] command hint")
+    sp.add_argument("--summary", help="Optional concise summary for Codex offloaded payload stub")
+    sp.add_argument("--inline", action="store_true", help="Force inline Codex delivery without payload offloading")
+    sp.add_argument("--offload-threshold", type=int, default=None, help="Override Codex payload offload char threshold (default: 600; 0 disables)")
     sp.add_argument("--mode", choices=("auto", "steer", "start"), help="Codex delivery mode (default: auto)")
     sp.add_argument("--receipt", help="Explicit receipt JSON path (codex only)")
     sp.add_argument("--verify-seconds", type=float, default=None, help="Verify wait seconds (default: 60 codex, 3 antigravity, 10 opencode)")

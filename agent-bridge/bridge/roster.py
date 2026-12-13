@@ -10,7 +10,7 @@ from . import antigravity_adapter as agy
 from . import board
 from . import codex_adapter as codex
 from . import opencode_adapter as opencode
-from .protocol import atomic_write_json, parse_address, receipt_lock, utc_now
+from .protocol import atomic_write_json, parse_address, shared_state_lock, utc_now
 
 
 MAX_RETIRED_PER_REPO = 20
@@ -49,7 +49,7 @@ def reconcile_repo_state(
     if not bpath.exists():
         return {"pruned_roster": [], "pruned_claims": [], "live_status": {}, "warnings": []}
 
-    with receipt_lock(bpath):
+    with shared_state_lock(bpath):
         data = json.loads(bpath.read_text(encoding="utf-8"))
         repo = data.get("repos", {}).get(repo_id) or {}
         roster_addrs = list((repo.get("roster") or {}).keys())
@@ -152,7 +152,7 @@ def reconcile_repo_state(
     pruned_claims: list[dict] = []
     if dead_reasons:
         now = time.time()
-        with receipt_lock(bpath):
+        with shared_state_lock(bpath):
             if bpath.exists():
                 data = json.loads(bpath.read_text(encoding="utf-8"))
                 board._prune_board(data, now)
@@ -257,7 +257,7 @@ def register_roster(
     replaced_entries: list[dict] = []
     same_role_peers: list[dict] = []
 
-    with receipt_lock(bpath):
+    with shared_state_lock(bpath):
         data = json.loads(bpath.read_text(encoding="utf-8")) if bpath.exists() else {"repos": {}}
         board._prune_board(data, now)
         repo = data.setdefault("repos", {}).setdefault(
@@ -352,7 +352,7 @@ def unregister_roster(
     bpath = board.board_path()
     removed = None
 
-    with receipt_lock(bpath):
+    with shared_state_lock(bpath):
         data = json.loads(bpath.read_text(encoding="utf-8")) if bpath.exists() else {"repos": {}}
         board._prune_board(data, now)
         repo = data.get("repos", {}).get(repo_id)
@@ -390,7 +390,7 @@ def prune_roster(
     bpath = board.board_path()
     remaining: list[dict] = []
     if bpath.exists():
-        with receipt_lock(bpath):
+        with shared_state_lock(bpath):
             data = json.loads(bpath.read_text(encoding="utf-8"))
             repo = data.get("repos", {}).get(repo_id) or {}
             remaining = list((repo.get("roster") or {}).values())
@@ -443,7 +443,7 @@ def show_roster(
     raw_roster: dict[str, dict] = {}
     retired: list[dict] = []
     if bpath.exists():
-        with receipt_lock(bpath):
+        with shared_state_lock(bpath):
             data = json.loads(bpath.read_text(encoding="utf-8"))
             board._prune_board(data, now)
             repo = data.get("repos", {}).get(repo_id) or {}
