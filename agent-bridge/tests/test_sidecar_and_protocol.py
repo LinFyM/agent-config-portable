@@ -249,6 +249,46 @@ class TestProtocol(unittest.TestCase):
         self.assertFalse(old_lock.exists())
         self.assertTrue(fresh_lock.exists())
 
+    def test_intent_framing_and_high_frequency_warning(self):
+        sender = {"agent": "codex", "session_id": "cdx-intent1", "host": "test-host"}
+        dec_msg, _ = protocol.format_agent_message("Need architecture review", sender, message_id="msg-int-0001")
+        self.assertEqual(protocol.extract_header_intent(dec_msg), "decision")
+        self.assertNotIn("[intent: fyi", dec_msg)
+
+        fyi_msg, _ = protocol.format_agent_message(
+            "Milestone recorded in ledger.",
+            sender,
+            message_id="msg-int-0002",
+            include_reply_hint=True,
+            intent="fyi",
+        )
+        self.assertEqual(protocol.extract_header_intent(fyi_msg), "fyi")
+        self.assertIn("[intent: fyi / 无需回复]", fyi_msg.splitlines()[0])
+        self.assertNotIn("[reply-via]", fyi_msg)
+
+        with self.assertRaises(ValueError):
+            protocol.format_agent_message("Bad intent", sender, message_id="msg-int-0003", intent="urgent")
+
+        # Non-blocking high-frequency warning triggers once per-pair count hits threshold within window
+        r1 = protocol.check_and_record_chain_guard(
+            sender, "antigravity", "agy-freq1", "msg-freq-0001", freq_warn_window=3600, freq_warn_threshold=3
+        )
+        r2 = protocol.check_and_record_chain_guard(
+            sender, "antigravity", "agy-freq1", "msg-freq-0002", freq_warn_window=3600, freq_warn_threshold=3
+        )
+        r3 = protocol.check_and_record_chain_guard(
+            sender, "antigravity", "agy-freq1", "msg-freq-0003", freq_warn_window=3600, freq_warn_threshold=3
+        )
+        r4 = protocol.check_and_record_chain_guard(
+            sender, "antigravity", "agy-freq1", "msg-freq-0004", freq_warn_window=3600, freq_warn_threshold=3
+        )
+        self.assertNotIn("high_frequency_warning", r1)
+        self.assertNotIn("high_frequency_warning", r2)
+        self.assertIn("high_frequency_warning", r3)
+        self.assertIn("3 messages", r3["high_frequency_warning"])
+        self.assertIn("--intent fyi", r3["high_frequency_warning"])
+        self.assertIn("4 messages", r4["high_frequency_warning"])
+
 
 class TestAntigravityAdapterAndCLI(unittest.TestCase):
     def setUp(self):
@@ -331,6 +371,27 @@ class TestAntigravityAdapterAndCLI(unittest.TestCase):
         # Reject --effort on antigravity start
         rc = cli.main(["start", "--agent", "antigravity", "--effort", "max", "--message", "hi"])
         self.assertEqual(rc, 1)
+
+    def test_send_propagates_high_frequency_warning_and_intent_audit(self):
+        sender = {"agent": "codex", "session_id": "cdx-warn1", "host": "test-host"}
+        conv_id = "agy-warn-01"
+        fake_proc = mock.Mock(returncode=0, stdout="ok", stderr="")
+        m1, _ = protocol.format_agent_message("Sync notice 1", sender, message_id="msg-warn-0001", intent="fyi")
+        m2, _ = protocol.format_agent_message("Sync notice 2", sender, message_id="msg-warn-0002", intent="fyi")
+        with mock.patch.dict(os.environ, {"AGENT_BRIDGE_FREQ_WARN_THRESHOLD": "2"}), \
+             mock.patch.object(agy, "find_agentapi", return_value="/bin/true"), \
+             mock.patch.object(agy, "_ls_post", return_value={"id": conv_id}), \
+             mock.patch("subprocess.run", return_value=fake_proc):
+            r1 = agy.direct_send_message(conv_id, m1, "msg-warn-0001", sender, verify_seconds=0.0)
+            r2 = agy.direct_send_message(conv_id, m2, "msg-warn-0002", sender, verify_seconds=0.0)
+        self.assertNotIn("high_frequency_warning", r1)
+        self.assertIn("high_frequency_warning", r2)
+        audit_lines = [
+            json.loads(line)
+            for line in protocol.audit_log_path().read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.assertEqual([row.get("intent") for row in audit_lines[-2:]], ["fyi", "fyi"])
 
 
 class TestSidecarServer(unittest.TestCase):

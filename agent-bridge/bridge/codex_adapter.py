@@ -18,6 +18,7 @@ from .protocol import (
     build_offloaded_stub,
     check_and_record_chain_guard,
     codex_offload_threshold,
+    extract_header_intent,
     extract_header_message_id,
     extract_offloaded_message_path,
     load_or_init_receipt,
@@ -731,6 +732,9 @@ def _delivery_result(
     for key in ("thread_settings", "resumed_settings"):
         if key in record:
             result[key] = record[key]
+    warn = (record.get("chain") or {}).get("high_frequency_warning")
+    if warn:
+        result["high_frequency_warning"] = warn
     if wait_reply:
         result["reply"] = reply
     return result
@@ -837,6 +841,7 @@ def _deliver(
             "sender": record["sender"],
             "target": f"codex:{record['target_session']}",
             "message_id": message_id,
+            "intent": extract_header_intent(message),
             "turn_id": record.get("turn_id"),
             "status": record["status"],
             "body_sha256": record.get("body_sha256"),

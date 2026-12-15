@@ -12,7 +12,7 @@ from . import board
 from . import codex_adapter as codex
 from . import opencode_adapter as opencode
 from . import roster
-from .protocol import PROTOCOL_VERSION, detect_sender, format_agent_message, parse_address, parse_reverse_range
+from .protocol import PROTOCOL_VERSION, VALID_INTENTS, detect_sender, format_agent_message, parse_address, parse_reverse_range
 
 
 def _read_message(args: argparse.Namespace) -> str:
@@ -175,6 +175,7 @@ def cmd_start(args: argparse.Namespace) -> int:
         message_id=msg_id,
         in_reply_to=args.in_reply_to,
         include_reply_hint=bool(args.include_reply_hint),
+        intent=args.intent,
     )
     receipt = Path(args.receipt) if args.receipt else None
     if agent == "codex":
@@ -259,6 +260,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         message_id=msg_id,
         in_reply_to=args.in_reply_to,
         include_reply_hint=bool(args.include_reply_hint),
+        intent=args.intent,
     )
     receipt = Path(args.receipt) if args.receipt else None
     if agent == "codex":
@@ -485,6 +487,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--message-file", help="UTF-8 file containing the message")
     sp.add_argument("--message-id", help="Explicit idempotency UUID/ID")
     sp.add_argument("--in-reply-to", help="Message ID being replied to")
+    sp.add_argument("--intent", choices=VALID_INTENTS, default="decision", help="Message intent: decision (default, requires judgment/action) or fyi (non-blocking notice, no reply needed)")
     sp.add_argument("--from-agent", help="Override detected sender agent (metadata/diagnostics)")
     sp.add_argument("--from-session", help="Override detected sender session ID (metadata/diagnostics)")
     sp.add_argument("--include-reply-hint", action="store_true", help="Opt-in: append [reply-via] command hint")
@@ -504,6 +507,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--title", help="Notification title (antigravity only)")
     sp.add_argument("--message-id", help="Explicit idempotency UUID/ID")
     sp.add_argument("--in-reply-to", help="Message ID being replied to")
+    sp.add_argument("--intent", choices=VALID_INTENTS, default="decision", help="Message intent: decision (default, requires judgment/action) or fyi (non-blocking notice, no reply needed)")
     sp.add_argument("--from-agent", help="Override detected sender agent (metadata/diagnostics)")
     sp.add_argument("--from-session", help="Override detected sender session ID (metadata/diagnostics)")
     sp.add_argument("--include-reply-hint", action="store_true", help="Opt-in: append [reply-via] command hint")

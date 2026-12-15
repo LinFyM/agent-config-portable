@@ -36,6 +36,9 @@ DEFAULT_CHAIN_MAX_ENTRIES = 2000
 DEFAULT_AUDIT_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_LOCK_PRUNE_INTERVAL = 3600
 DEFAULT_STALE_LOCK_AGE = 86400
+VALID_INTENTS = ("decision", "fyi")
+DEFAULT_FREQ_WARN_WINDOW = 3600
+DEFAULT_FREQ_WARN_THRESHOLD = 6
 
 DELIVERY_DONE_STATUSES = frozenset({"accepted", "observed", "processed", "steered", "processing_verified"})
 DELIVERY_AMBIGUOUS_STATUSES = frozenset({"creating", "sending", "delivery_unknown"})
@@ -380,17 +383,28 @@ def contains_message_id_marker(text: str, message_id: str) -> bool:
     return f"[msg: {message_id}]" in text or f"[msg:{message_id}]" in text
 
 
+def extract_header_intent(text: str) -> str:
+    first_line = text.partition("\n")[0]
+    if "[intent: fyi" in first_line.lower():
+        return "fyi"
+    return "decision"
+
+
 def format_agent_message(
     body: str,
     sender: dict[str, str],
     message_id: str | None = None,
     in_reply_to: str | None = None,
     include_reply_hint: bool = False,
+    intent: str = "decision",
 ) -> tuple[str, str]:
     """Always generate canonical written-standard header; treat body strictly as payload text."""
     text = body.strip()
     if not text:
         raise ValueError("Message body is empty")
+    norm_intent = (intent or "decision").strip().lower()
+    if norm_intent not in VALID_INTENTS:
+        raise ValueError(f"Unsupported intent {intent!r}; expected one of {', '.join(VALID_INTENTS)}")
     msg_id = validate_message_id(message_id) if message_id else str(uuid.uuid4())
     reply_id = validate_message_id(in_reply_to) if in_reply_to else None
 
@@ -401,9 +415,11 @@ def format_agent_message(
     header = f"{AGENT_PREFIX}{from_display} (id: {from_session}, host: {host}) [msg: {msg_id}]"
     if reply_id:
         header += f" [reply_to: {reply_id}]"
+    if norm_intent == "fyi":
+        header += " [intent: fyi / 无需回复]"
 
     lines = [header]
-    if include_reply_hint and from_agent in SUPPORTED_AGENTS and from_session != "unknown":
+    if include_reply_hint and norm_intent != "fyi" and from_agent in SUPPORTED_AGENTS and from_session != "unknown":
         lines.append(
             f"[reply-via] agent-bridge send --to {from_agent}:{from_session} "
             f"--in-reply-to {msg_id} --message-file <utf8-file>"
@@ -621,6 +637,8 @@ def check_and_record_chain_guard(
     ttl_seconds: int | None = None,
     strict_pairing: bool | None = None,
     max_entries: int | None = None,
+    freq_warn_window: int | None = None,
+    freq_warn_threshold: int | None = None,
 ) -> dict:
     """Track reply-chain depth and correlation; depth/TTL/rate/strict-pairing limits are opt-in (disabled by default)."""
     depth_limit = max_depth if max_depth is not None else int(os.environ.get("AGENT_BRIDGE_MAX_DEPTH", "0"))
@@ -636,6 +654,16 @@ def check_and_record_chain_guard(
         cap = int(raw_cap) if raw_cap else DEFAULT_CHAIN_MAX_ENTRIES
     else:
         cap = int(max_entries)
+    if freq_warn_window is None:
+        raw_fw = os.environ.get("AGENT_BRIDGE_FREQ_WARN_WINDOW", "").strip()
+        warn_win = int(raw_fw) if raw_fw else DEFAULT_FREQ_WARN_WINDOW
+    else:
+        warn_win = max(1, int(freq_warn_window))
+    if freq_warn_threshold is None:
+        raw_ft = os.environ.get("AGENT_BRIDGE_FREQ_WARN_THRESHOLD", "").strip()
+        warn_lim = int(raw_ft) if raw_ft else DEFAULT_FREQ_WARN_THRESHOLD
+    else:
+        warn_lim = max(0, int(freq_warn_threshold))
 
     cpath = chain_state_path()
     now = time.time()
@@ -647,11 +675,12 @@ def check_and_record_chain_guard(
         data = (
             json.loads(cpath.read_text(encoding="utf-8"))
             if cpath.exists()
-            else {"messages": {}, "expired": {}, "pairs": {}}
+            else {"messages": {}, "expired": {}, "pairs": {}, "pair_recent": {}}
         )
         messages: dict = data.setdefault("messages", {})
         expired: dict = data.setdefault("expired", {})
         pairs: dict = data.setdefault("pairs", {})
+        pair_recent: dict = data.setdefault("pair_recent", {})
 
         # Only expire messages when an explicit positive TTL is configured
         if chain_ttl > 0:
@@ -667,6 +696,12 @@ def check_and_record_chain_guard(
                 pairs[pk] = recent
             else:
                 del pairs[pk]
+        for pk in list(pair_recent.keys()):
+            recent = [t for t in pair_recent[pk] if now - float(t) <= warn_win]
+            if recent:
+                pair_recent[pk] = recent
+            else:
+                del pair_recent[pk]
 
         # Idempotent replay for already-recorded message_id
         if message_id in messages:
@@ -724,6 +759,18 @@ def check_and_record_chain_guard(
                 )
             recent_pair.append(now)
             pairs[pair_key] = recent_pair
+
+        recent_warn = pair_recent.get(pair_key, [])
+        recent_warn.append(now)
+        pair_recent[pair_key] = recent_warn
+        high_freq_warning: str | None = None
+        if warn_lim > 0 and len(recent_warn) >= warn_lim:
+            mins = max(1, warn_win // 60)
+            high_freq_warning = (
+                f"High send frequency to {target_addr}: {len(recent_warn)} messages in last {mins}m "
+                f"(threshold {warn_lim}). Consolidate updates into one document and use --intent fyi for non-decision notices."
+            )
+
         messages[message_id] = {
             "ts": now,
             "depth": depth,
@@ -746,13 +793,16 @@ def check_and_record_chain_guard(
                 del messages[old_mid]
                 to_drop -= 1
         atomic_write_json(cpath, data)
-        return {
+        result = {
             "depth": depth,
             "chain_root": chain_root,
             "known_parent": known_parent,
             "cross_party": cross_party,
             "replayed": False,
         }
+        if high_freq_warning:
+            result["high_frequency_warning"] = high_freq_warning
+        return result
 
 
 def rebind_chain_target(message_id: str, target_agent: str, target_session: str) -> bool:

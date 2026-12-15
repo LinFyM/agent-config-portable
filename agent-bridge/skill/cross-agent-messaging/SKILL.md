@@ -10,21 +10,56 @@ Use `agent-bridge` as the single unified tool for local multi-session coordinati
 Always send cross-session messages through `agent-bridge send` / `start` (never raw `opencode run`, `agentapi`, or ad-hoc wrappers) so every message carries the standardized written header:
 
 ```text
-由 Agent 发送：<Platform> (id: <session_id>, host: <host>) [msg: <msg_id>] [reply_to: <reply_id>]
+由 Agent 发送：<Platform> (id: <session_id>, host: <host>) [msg: <msg_id>] [reply_to: <reply_id>] [intent: fyi / 无需回复]
 ```
+*(where `[reply_to: ...]` appears when `--in-reply-to` is set, and `[intent: fyi / 无需回复]` appears when `--intent fyi` is set).*
 
 ## Boundaries, Turn-Taking & Convergence
 
 1. **In-bounds peer messaging needs no extra permission**: Within the current project and authorized work scope, agents may directly message and inspect peer sessions across Codex, Antigravity, and OpenCode without asking the user for permission first. Ask the user only when crossing boundaries: contacting unrelated projects or external third parties, expanding scope beyond authorized project work, rewriting shared Git history, destructive or ambiguous deletions, privilege changes, or overriding an explicit user stop/decision.
-2. **Asynchronous handoff (wake the peer, do not poll)**:
-   - After sending a message and waiting for the peer to think or work, end your turn (go idle) instead of polling.
-   - When receiving an in-bounds collaboration message, complete your thinking or work (even across long runs) and actively wake the sender with `agent-bridge send --to <sender> --in-reply-to <msg_id> --message-file <utf8-file>` rather than only writing a local response in your own UI and going idle.
-   - Consolidate substantive points into one reply per turn and keep `--in-reply-to <message_id>` linked so chain correlation (`chain_root` / `depth`) remains intact across both 2-party replies and 3-party / role-takeover handoffs.
+2. **Asynchronous handoff & intent discipline (`decision` vs. `fyi`)**:
+   - After sending a `decision` message and waiting for the peer to think or work, end your turn (go idle) instead of polling.
+   - Distinguish `--intent decision` (default: requires judgment, review, or action; receiver completes its work and actively wakes the sender via `agent-bridge send --to <sender> --in-reply-to <msg_id> --message-file <utf8-file>`) from `--intent fyi` (one-way notice carrying `[intent: fyi / 无需回复]`; receiver stays silent instead of sending an acknowledgement ping unless it spots a real blocker or conflict).
+   - Consolidate substantive points into one self-contained doc + one short message per milestone and keep `--in-reply-to <message_id>` linked so chain correlation (`chain_root` / `depth`) remains intact across both 2-party replies and 3-party / role-takeover handoffs. If `agent-bridge` emits a non-blocking `high_frequency_warning` (default >= 6 sends in 60 min to the same peer), stop incremental pings and batch updates into a single document.
 3. **Self-directed convergence (no default hard caps)**:
    - By default, `agent-bridge` enforces no reply-depth, chain-TTL, rate limit, or strict 2-party pairing block so long-running multi-party collaborations and role takeovers proceed without artificial interruption (optional guards apply only when explicitly configured via `AGENT_BRIDGE_MAX_DEPTH`, `AGENT_BRIDGE_CHAIN_TTL`, `AGENT_BRIDGE_RATE_LIMIT`, or `AGENT_BRIDGE_STRICT_PAIRING=1`).
    - Continue the asynchronous exchange until both sides converge, a blocking decision needs the user, or one side decides to end the collaboration. When stopping, explicitly state in the closing message (or report back to the user) that the exchange is closed and no further reply is needed.
 4. **Keep cross-agent messages concise (and rely on Codex payload offloading)**: Put lengthy reviews, full tables, and raw logs into repository documents or files, and send concise conclusions + file paths in the message body. Because Codex retains `role: "user"` messages verbatim across compactions (whereas Antigravity and OpenCode summarize history on compaction), `agent-bridge send` / `start` to Codex automatically offloads message bodies longer than `600` characters to `~/.local/state/agent-bridge/messages/<msg_id>.md` and delivers a compact stub + preview (override with `--summary`, `--offload-threshold`, `AGENT_BRIDGE_CODEX_OFFLOAD_CHARS`, or `--inline`). Codex reads the file via tool output (which compacts away cleanly), and `agent-bridge inspect --target codex:<id> --full` transparently expands validated offloaded files.
 5. **Never echo secrets**: Do not place tokens, keys, or credentials in message bodies. Audit logs record metadata and hashes only.
+
+## Anti-Drift & Macro-Perspective Protocol (All Topologies)
+
+Long multi-agent threads are vulnerable to frame capture (procedural noise, repeated compactions, and reactive ping-pong narrowing both sides onto local patches while losing the top-level objective). Apply these four layers regardless of team structure (2-seat, 3-seat, or multi-peer):
+
+1. **Channel Isolation (Operational State vs. Decision Channel)**:
+   - Keep operational telemetry (run status, checksums, mirrors, routine receipts, ledgers) in repository files, dashboards, or `agent-bridge board note` — never flood peer sessions with incremental status pings.
+   - Reserve `agent-bridge send` for genuine design decisions, hard-problem escalations, route stops, or phase conclusions. Use `--intent fyi` for one-way notices (receivers stay silent on `fyi`).
+   - Treat non-blocking `high_frequency_warning` (`AGENT_BRIDGE_FREQ_WARN_THRESHOLD`, default `6`, within `AGENT_BRIDGE_FREQ_WARN_WINDOW`, default `3600`s) as a signal to consolidate updates into one document.
+2. **Cognitive Isolation (De-Anchored Escalation & Premise-First Two-Layer Review)**:
+   - **De-anchored escalation**: When asking another session for judgment, present raw facts first and separate any local proposal at the end:
+     1. Top-level goal & hard red lines (from user/project authority)
+     2. Observed failure, measured data, or counterexample
+     3. Verified artifact/file paths
+     4. Hypotheses already excluded (with evidence)
+     5. *(Optional, clearly separated)* Sender's local draft / candidate patch
+   - **Two-layer review order**: Reviewers audit **Layer A (Premise & Macro Alignment)** before **Layer B (Local Technical Detail)**:
+     - *Layer A*: Does each constraint follow from the top-level goal/physics, or is it a leftover from an earlier patch/workaround? Does the proposal silently sacrifice a core capability?
+     - *Layer B*: Correctness, invariants, edge cases, and verification steps.
+   - **Explicit severity tags**: Label every objection as `Blocker` (violates goal, red line, or correctness) or `Caveat` (non-blocking risk or note) so peers do not over-react to minor observations.
+3. **Perspective Freshness (Circuit Breaker, Zero-History Cold Review & Refresh)**:
+   - **3-round circuit breaker**: If sessions debate a single technical point for 3 rounds without converging, stop back-and-forth messaging and consolidate the argument into one shared scratchpad (`multi-agent-proof-brainstorming`).
+   - **Ephemeral zero-history cold-review subagent**: Before committing a major architecture change, exiting a repeated patch loop, or adding complex constraints, launch a short-lived native subagent with **zero conversation history** and **defaulting to the strongest reasoning model and maximum reasoning depth currently available on the platform** (never hardcode model IDs in durable rules and never downgrade cold review to fast/lite tiers):
+     - **Codex**: `spawn_agent(fork_turns="none")` using the current strongest reasoning model and highest `reasoning_effort` (or inherit if the parent is already at top model and max depth).
+     - **Antigravity**: fresh `invoke_subagent` with `Model="inherit"` when the parent is already at top model and max depth, or `Model="pro"` if the parent is on a lighter tier (never `flash` or `flash_lite`).
+     - **OpenCode**: fresh subagent / cold-review session with the current strongest reasoning model and highest thinking variant.
+     - **Optional cross-family check**: On high-stakes architectural splits where a single-family blind spot is suspected, run the same zero-history cold review on a different model family at its strongest model and maximum depth.
+     - **Strict 3 inputs (NO prior chat history)**: (1) top-level goals & hard red lines, (2) candidate spec/code/diff, (3) measured evidence.
+     - **Fixed 3 questions**: (a) What hidden goal drift or core-capability loss does this introduce? (b) Which constraints or modules are legacy crutches/patches rather than requirements of the core problem? (c) Designing from scratch with only the goal and evidence, what simpler alternative exists?
+   - **Session refresh**: After heavy compactions (~5+ compactions), hand off long-lived macro/review roles to a fresh successor session via the Role Takeover Protocol.
+4. **Rule Authority Boundary**:
+   - Only explicit user instructions establish cross-stage standing stops, project-wide freezes, or permanent approval gates.
+   - Agent-agreed constraints bind only the specific run or contract they were defined for.
+   - Stopping a failing run or retiring an approach does not halt the rest of the project unless explicitly ordered by the user.
 
 ## Mandatory Role Takeover Protocol (Durable Requirement)
 
@@ -113,15 +148,18 @@ agent-bridge list --agent all --limit 10
 agent-bridge list --agent opencode --cwd . --limit 10
 ```
 
-Send a multi-line UTF-8 message to any Codex, Antigravity, or OpenCode session (write payload to a temporary UTF-8 file first; avoid shell quoting traps):
+Send a multi-line UTF-8 message to any Codex, Antigravity, or OpenCode session (write payload to a temporary UTF-8 file first; avoid shell quoting traps). Default `--intent decision` requests judgment/action; pass `--intent fyi` for one-way notices requiring no reply:
 ```bash
+# Decision / review handoff (default --intent decision)
 agent-bridge send \
   --to antigravity:<uuid> \
   --in-reply-to <parent_msg_id> \
   --message-file /tmp/reply.txt
 
+# One-way notice (appends [intent: fyi / 无需回复]; receiver stays silent)
 agent-bridge send \
   --to opencode:<session_id> \
+  --intent fyi \
   --message-file /tmp/note.txt
 ```
 

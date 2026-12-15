@@ -23,6 +23,7 @@ from .protocol import (
     check_and_record_chain_guard,
     contains_message_id_marker,
     default_sidecar_socket,
+    extract_header_intent,
     load_or_init_receipt,
     rebind_chain_target,
     receipt_lock,
@@ -498,13 +499,14 @@ def direct_start_conversation(
             "target": f"antigravity:{conv_id}",
             "message_id": msg_id,
             "in_reply_to": in_reply_to,
+            "intent": extract_header_intent(message),
             "chain_depth": guard.get("depth"),
             "body_sha256": body_digest,
             "status": record["status"],
             "receipt": str(rpath),
         }
     )
-    return {
+    result = {
         "ok": True,
         "address": f"antigravity:{conv_id}",
         "conversation_id": conv_id,
@@ -513,6 +515,9 @@ def direct_start_conversation(
         "receipt": str(rpath),
         "conversation": conv,
     }
+    if guard.get("high_frequency_warning"):
+        result["high_frequency_warning"] = guard["high_frequency_warning"]
+    return result
 
 
 def direct_send_message(
@@ -631,6 +636,7 @@ def direct_send_message(
             "target": f"antigravity:{conv_id}",
             "message_id": msg_id,
             "in_reply_to": in_reply_to,
+            "intent": extract_header_intent(message),
             "chain_depth": guard.get("depth"),
             "body_sha256": body_digest,
             "status": record["status"],
@@ -639,7 +645,7 @@ def direct_send_message(
             "receipt": str(rpath),
         }
     )
-    return {
+    result = {
         "ok": True,
         "address": f"antigravity:{conv_id}",
         "conversation_id": conv_id,
@@ -648,6 +654,9 @@ def direct_send_message(
         "message_id": msg_id,
         "receipt": str(rpath),
     }
+    if guard.get("high_frequency_warning"):
+        result["high_frequency_warning"] = guard["high_frequency_warning"]
+    return result
 
 
 def call_sidecar(action: str, params: dict, socket_path: Path | None = None, timeout: float = 35.0) -> dict:

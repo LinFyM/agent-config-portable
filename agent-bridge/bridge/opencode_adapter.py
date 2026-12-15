@@ -20,6 +20,7 @@ from .protocol import (
     build_history_pagination,
     check_and_record_chain_guard,
     contains_message_id_marker,
+    extract_header_intent,
     has_agent_prefix,
     load_or_init_receipt,
     rebind_chain_target,
@@ -686,6 +687,7 @@ def send_message(
             "target": f"opencode:{sid}",
             "message_id": mid,
             "in_reply_to": in_reply_to,
+            "intent": extract_header_intent(message),
             "chain_depth": guard.get("depth"),
             "body_sha256": body_digest,
             "status": record["status"],
@@ -694,7 +696,7 @@ def send_message(
             "receipt": str(rpath),
         }
     )
-    return {
+    result = {
         "ok": True,
         "address": f"opencode:{sid}",
         "session_id": sid,
@@ -703,6 +705,9 @@ def send_message(
         "message_id": mid,
         "receipt": str(rpath),
     }
+    if guard.get("high_frequency_warning"):
+        result["high_frequency_warning"] = guard["high_frequency_warning"]
+    return result
 
 
 def start_session(
@@ -889,13 +894,14 @@ def start_session(
             "target": f"opencode:{sid}",
             "message_id": mid,
             "in_reply_to": in_reply_to,
+            "intent": extract_header_intent(message),
             "chain_depth": guard.get("depth"),
             "body_sha256": body_digest,
             "status": record["status"],
             "receipt": str(rpath),
         }
     )
-    return {
+    result = {
         "ok": True,
         "address": f"opencode:{sid}",
         "session_id": sid,
@@ -904,3 +910,6 @@ def start_session(
         "message_id": mid,
         "receipt": str(rpath),
     }
+    if guard.get("high_frequency_warning"):
+        result["high_frequency_warning"] = guard["high_frequency_warning"]
+    return result
