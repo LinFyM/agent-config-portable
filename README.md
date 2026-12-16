@@ -2,7 +2,7 @@
 
 Single-source-of-truth (SSOT) global instructions (`AGENTS.md`), curated cross-agent skills, platform adapters (**Codex**, **Antigravity**, **OpenCode**), and the local bidirectional **agent-bridge** messaging & workspace-awareness toolkit.
 
-Last synchronized: **2026-12-15**.
+Last synchronized: **2026-12-16**.
 
 ## Repository Layout
 
